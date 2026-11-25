@@ -1,0 +1,49 @@
+# Copy to ~/Library/Application Support/Kiterm/config.toml on macOS.
+# Omitted values use defaults. Paths must be absolute; ~ is not expanded.
+shell = "/bin/zsh"
+# working_directory = "/Users/your-name/projects"
+font_family = "Menlo"
+font_size = 14.0
+theme = "dark" # dark or midnight
+sidebar_visible = true
+
+# Omit keybindings to use all built-in defaults.
+# If supplied, this array REPLACES the defaults, allowing shortcuts to be disabled.
+# Modifier names: Cmd, Ctrl, Shift, Option (or Alt). Use Plus for the + key.
+# [[keybindings]]
+# shortcut = "Cmd+N"
+# action = "new_workspace"
+#
+# [[keybindings]]
+# shortcut = "Cmd+1"
+# action = { select_workspace = 1 }
+
+# Split bindings (examples only; defaults already include these):
+# [[keybindings]]
+# shortcut = "Cmd+D"
+# action = "split_right" # also accepts "splitRight"
+#
+# [[keybindings]]
+# shortcut = "Cmd+Shift+D"
+# action = "split_down"
+#
+# [[keybindings]]
+# shortcut = "Option+Cmd+Left"
+# action = "focus_left"
+#
+# Individual-pane close shortcut (included in defaults; consumes shell EOF):
+# [[keybindings]]
+# shortcut = "Ctrl+D"
+# action = "close_pane"
+#
+# Resize defaults: Ctrl+Cmd+Left/Right/Up/Down move the corresponding divider;
+# Cmd+Shift+H = flash_focused_pane. Full table: docs/SPLIT_PANES.md.
+
+# Tabs are pane-local: new_tab (Cmd+T), close_tab (Cmd+W), next_tab,
+# previous_tab and select_tab operate inside the focused pane.
+# Pane headers show the shell's current directory (live lookup on macOS).
+
+# Reopen the last closed pane or workspace (included in defaults):
+# [[keybindings]]
+# shortcut = "Cmd+Shift+T"
+# action = "reopen_last_closed" # also accepts "reopenLastClosed"
