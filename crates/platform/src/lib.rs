@@ -1,0 +1,137 @@
+use anyhow::{Context, Result};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
+
+pub fn home() -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+pub fn default_shell() -> String {
+    env::var("SHELL")
+        .ok()
+        .filter(|s| Path::new(s).is_file())
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "/bin/zsh".into()
+            } else {
+                "/bin/sh".into()
+            }
+        })
+}
+pub fn config_dir() -> PathBuf {
+    if let Some(path) = env::var_os("KITERM_CONFIG_DIR") {
+        return path.into();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home().join("Library/Application Support/Kiterm")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".config"))
+            .join("kiterm")
+    }
+}
+pub fn data_dir() -> PathBuf {
+    if let Some(path) = env::var_os("KITERM_DATA_DIR") {
+        return path.into();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home().join("Library/Application Support/Kiterm")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".local/share"))
+            .join("kiterm")
+    }
+}
+pub fn copy(text: String) -> Result<()> {
+    arboard::Clipboard::new()?
+        .set_text(text)
+        .context("Copy failed")
+}
+pub fn paste() -> Result<String> {
+    arboard::Clipboard::new()?
+        .get_text()
+        .context("Paste failed")
+}
+
+/// Resolve installed fonts here; core rendering never accesses OS font paths.
+pub fn font(family: &str) -> Option<(Vec<u8>, u32)> {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    let families = [fontdb::Family::Name(family), fontdb::Family::Monospace];
+    let id = db.query(&fontdb::Query {
+        families: &families,
+        ..Default::default()
+    })?;
+    db.with_face_data(id, |data, index| (data.to_vec(), index))
+}
+
+/// Read the shell's live working directory without depending on prompt escape codes.
+#[cfg(target_os = "macos")]
+pub fn process_directory(pid: u32) -> std::io::Result<PathBuf> {
+    use std::{
+        ffi::OsString,
+        mem::{size_of, MaybeUninit},
+        os::unix::ffi::OsStringExt,
+    };
+    let pid = i32::try_from(pid)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid process ID"))?;
+    let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    // SAFETY: libc supplies the ABI-correct structure. The writable buffer is
+    // exactly its size, and it is read only after a complete successful result.
+    let count = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size_of::<libc::proc_vnodepathinfo>() as i32,
+        )
+    };
+    if count != size_of::<libc::proc_vnodepathinfo>() as i32 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    let bytes: Vec<u8> = info
+        .pvi_cdir
+        .vip_path
+        .iter()
+        .flatten()
+        .map(|c| *c as u8)
+        .take_while(|c| *c != 0)
+        .collect();
+    if bytes.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Process directory unavailable",
+        ));
+    }
+    Ok(PathBuf::from(OsString::from_vec(bytes)))
+}
+#[cfg(not(target_os = "macos"))]
+pub fn process_directory(_pid: u32) -> std::io::Result<PathBuf> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Live process directory lookup is not implemented on this platform",
+    ))
+}
+#[cfg(all(test, target_os = "macos"))]
+mod directory_tests {
+    #[test]
+    fn reads_own_current_directory() {
+        assert_eq!(
+            super::process_directory(std::process::id()).unwrap(),
+            std::env::current_dir().unwrap().canonicalize().unwrap()
+        );
+    }
+}
