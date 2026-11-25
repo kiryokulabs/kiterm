@@ -1,0 +1,12 @@
+[package]
+name = "kiterm-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+egui.workspace = true
+uuid.workspace = true
+kiterm-workspace = { path = "../workspace" }
+kiterm-keybindings = { path = "../keybindings" }
