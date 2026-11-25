@@ -1,0 +1,1573 @@
+mod input;
+use anyhow::{Context, Result};
+use egui::{Color32, Event, Rect, Vec2};
+use kiterm_config::{Config, Theme};
+use kiterm_keybindings::{Action, Dispatcher};
+use kiterm_layout::{Direction, Geometry, Navigation, Rect as LayoutRect};
+use kiterm_persistence::State;
+use kiterm_terminal::{Mode, Session};
+use kiterm_workspace::{Workspace, WorkspaceManager};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
+use uuid::Uuid;
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "kiterm=info,wgpu_core=warn".into()),
+        )
+        .init();
+    if let Err(e) = run() {
+        eprintln!("Kiterm: {e:#}");
+        std::process::exit(1);
+    }
+}
+fn run() -> Result<()> {
+    let state_path = kiterm_platform::data_dir().join("state.json");
+    // Never overwrite malformed or future-version state with defaults.
+    let restored = kiterm_persistence::load(&state_path)?;
+    let config = kiterm_config::Config::load(&kiterm_platform::config_dir().join("config.toml"))?;
+    let (mut manager, preferences) = match restored {
+        Some(mut state) => {
+            if config.is_none() {
+                state.preferences.upgrade_legacy_defaults();
+            }
+            (state.manager, config.unwrap_or(state.preferences))
+        }
+        None => (WorkspaceManager::default(), config.unwrap_or_default()),
+    };
+    preferences.validate()?;
+    if manager.workspaces.is_empty() {
+        manager.create("Workspace 1".into(), preferences.working_directory.clone());
+    }
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Kiterm")
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([640.0, 360.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Kiterm",
+        options,
+        Box::new(move |cc| {
+            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            cc.egui_ctx.style_mut(|s| {
+                s.visuals.panel_fill = match preferences.theme {
+                    Theme::Dark => Color32::from_rgb(24, 26, 32),
+                    Theme::Midnight => Color32::from_rgb(13, 18, 29),
+                };
+                s.visuals.selection.bg_fill = Color32::from_rgb(46, 62, 85);
+                s.spacing.button_padding = Vec2::new(8.0, 6.0);
+            });
+            if let Some((bytes, index)) = kiterm_platform::font(&preferences.font_family) {
+                let mut fonts = egui::FontDefinitions::default();
+                let mut data = egui::FontData::from_owned(bytes);
+                data.index = index;
+                fonts.font_data.insert("terminal".into(), Arc::new(data));
+                fonts
+                    .families
+                    .entry(egui::FontFamily::Monospace)
+                    .or_default()
+                    .insert(0, "terminal".into());
+                cc.egui_ctx.set_fonts(fonts);
+            }
+            let mut app = App::new(manager, preferences, state_path)?;
+            app.reconcile(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}
+struct Dialog {
+    workspace: Option<Uuid>,
+    name: String,
+    directory: String,
+    focus: bool,
+    description: bool,
+}
+// Metadata only: reopening creates fresh PTYs, never resurrects terminated jobs.
+#[derive(Clone)]
+enum ClosedItem {
+    Workspace { workspace: Workspace, index: usize },
+    Pane { workspace: Workspace, pane_id: Uuid },
+}
+struct App {
+    manager: WorkspaceManager,
+    preferences: Config,
+    dispatcher: Dispatcher,
+    state_path: PathBuf,
+    // Terminal-tab IDs own sessions; pane IDs own geometry and focus.
+    sessions: HashMap<Uuid, Session>,
+    failures: HashMap<Uuid, String>,
+    error: Option<String>,
+    toast: Option<kiterm_ui::Toast>,
+    dialog: Option<Dialog>,
+    // Target workspace UUID and whether Cancel needs initial keyboard focus.
+    pending_workspace_close: Option<(Uuid, bool)>,
+    base_font_size: f32,
+    terminal_events: Vec<Event>,
+    content_bounds: LayoutRect,
+    settings: Option<String>,
+    flash_until: Option<std::time::Instant>,
+    new_window: bool,
+    configuration_reloaded: bool,
+    close_window: bool,
+    quit: bool,
+    root_hidden: bool,
+    windows: Vec<(egui::ViewportId, App)>,
+    last_directory_refresh: Option<std::time::Instant>,
+    closed_items: Vec<ClosedItem>,
+}
+const DIVIDER: f32 = 6.0;
+const MIN_PANE: [f32; 2] = [160.0, 100.0];
+impl App {
+    fn new(manager: WorkspaceManager, preferences: Config, state_path: PathBuf) -> Result<Self> {
+        let dispatcher = Dispatcher::new(&preferences.keybindings)?;
+        let base_font_size = preferences.font_size;
+        Ok(Self {
+            manager,
+            preferences,
+            dispatcher,
+            state_path,
+            base_font_size,
+            sessions: HashMap::new(),
+            failures: HashMap::new(),
+            error: None,
+            toast: None,
+            dialog: None,
+            pending_workspace_close: None,
+            terminal_events: Vec::new(),
+            content_bounds: LayoutRect::default(),
+            settings: None,
+            flash_until: None,
+            new_window: false,
+            configuration_reloaded: false,
+            close_window: false,
+            quit: false,
+            root_hidden: false,
+            windows: Vec::new(),
+            last_directory_refresh: None,
+            closed_items: Vec::new(),
+        })
+    }
+    fn geometry(&self) -> Geometry {
+        self.manager
+            .active()
+            .map(|w| w.layout.geometry(self.content_bounds, DIVIDER, MIN_PANE))
+            .unwrap_or_default()
+    }
+    fn split(&mut self, down: bool, ctx: &egui::Context) -> Result<()> {
+        let geometry = self.geometry();
+        let mut workspace = self
+            .manager
+            .active()
+            .context("No active workspace")?
+            .clone();
+        let rect = geometry
+            .panes
+            .iter()
+            .find(|(id, _)| *id == workspace.active_pane)
+            .context("Focused pane has no geometry")?
+            .1;
+        let enough_room = if down {
+            rect.height >= MIN_PANE[1] * 2.0 + DIVIDER
+        } else {
+            rect.width >= MIN_PANE[0] * 2.0 + DIVIDER
+        };
+        if !enough_room {
+            self.toast = Some(kiterm_ui::Toast::new(
+                ctx,
+                "Not enough room to split this pane; enlarge the window or close a pane",
+            ));
+            return Ok(());
+        }
+        let pane = if down {
+            workspace.split_focused_pane_down()
+        } else {
+            workspace.split_focused_pane_right()
+        }
+        .context("Focused pane is missing from layout")?;
+        let tab = workspace
+            .panes
+            .iter()
+            .find(|p| p.id == pane)
+            .and_then(|p| p.active_tab())
+            .context("New pane has no terminal")?;
+        let id = tab.id;
+        let wake = ctx.clone();
+        let session = Session::spawn(
+            &self.preferences.shell,
+            &tab.directory,
+            Arc::new(move || wake.request_repaint()),
+        )?;
+        if let Some(active) = self.manager.active_mut() {
+            *active = workspace;
+        }
+        self.sessions.insert(id, session);
+        Ok(())
+    }
+    fn new_tab(&mut self, ctx: &egui::Context) -> Result<()> {
+        self.refresh_directories(ctx, true);
+        let directory = self
+            .manager
+            .active()
+            .and_then(|w| w.active_pane())
+            .and_then(|p| p.active_tab())
+            .context("No focused terminal")?
+            .directory
+            .clone();
+        let tab = kiterm_workspace::Tab::new(directory);
+        let id = tab.id;
+        let wake = ctx.clone();
+        let session = Session::spawn(
+            &self.preferences.shell,
+            &tab.directory,
+            Arc::new(move || wake.request_repaint()),
+        )?;
+        let pane = self
+            .manager
+            .active_mut()
+            .and_then(|w| w.active_pane_mut())
+            .context("No focused pane")?;
+        pane.tabs.push(tab);
+        pane.active_tab = id;
+        self.sessions.insert(id, session);
+        Ok(())
+    }
+    fn focus_pane(&mut self, id: Uuid) {
+        if let Some(w) = self.manager.active_mut() {
+            w.focus_pane(id);
+        }
+    }
+    fn close_pane(&mut self, id: Uuid, ctx: &egui::Context) {
+        self.refresh_directories(ctx, true);
+        let geometry = self.geometry();
+        if let Some(workspace) = self.manager.active().cloned() {
+            if self
+                .manager
+                .active_mut()
+                .is_some_and(|w| w.remove_pane(id, &geometry))
+            {
+                self.closed_items.push(ClosedItem::Pane {
+                    workspace,
+                    pane_id: id,
+                });
+            }
+        }
+    }
+    fn close_workspace(&mut self, id: Uuid, ctx: &egui::Context) {
+        self.refresh_directories(ctx, true);
+        if let Some(index) = self.manager.workspaces.iter().position(|w| w.id == id) {
+            let workspace = self.manager.workspaces[index].clone();
+            if self.manager.close(id) {
+                self.closed_items
+                    .push(ClosedItem::Workspace { workspace, index });
+            }
+        }
+    }
+    fn reopen_last_closed(&mut self, ctx: &egui::Context) -> Result<()> {
+        let Some(item) = self.closed_items.last().cloned() else {
+            return Ok(());
+        };
+        let mut manager = self.manager.clone();
+        let restored_tabs = match item {
+            ClosedItem::Workspace { workspace, index } => {
+                anyhow::ensure!(
+                    !manager.workspaces.iter().any(|w| w.id == workspace.id),
+                    "Workspace is already open"
+                );
+                let tabs: Vec<_> = workspace
+                    .panes
+                    .iter()
+                    .flat_map(|p| p.tabs.clone())
+                    .collect();
+                manager.active_workspace = Some(workspace.id);
+                manager
+                    .workspaces
+                    .insert(index.min(manager.workspaces.len()), workspace);
+                tabs
+            }
+            ClosedItem::Pane {
+                mut workspace,
+                pane_id,
+            } => {
+                let pane_index = workspace
+                    .panes
+                    .iter()
+                    .position(|p| p.id == pane_id)
+                    .context("Closed pane metadata is missing")?;
+                let pane = workspace.panes[pane_index].clone();
+                let tabs = pane.tabs.clone();
+                if let Some(current) = manager.workspaces.iter_mut().find(|w| w.id == workspace.id)
+                {
+                    anyhow::ensure!(
+                        !current.panes.iter().any(|p| p.id == pane_id),
+                        "Pane is already open"
+                    );
+                    let mut after_close = workspace.layout.clone();
+                    anyhow::ensure!(
+                        after_close.remove_pane(pane_id),
+                        "Invalid closed pane layout"
+                    );
+                    if current.layout == after_close {
+                        current.layout = workspace.layout;
+                        current.zoomed = workspace.zoomed;
+                    } else {
+                        // Do not overwrite splits/ratios added since the close. Reattach
+                        // beside the current focus when the old geometry no longer matches.
+                        anyhow::ensure!(
+                            current.layout.split(
+                                current.active_pane,
+                                pane_id,
+                                Direction::Horizontal
+                            ),
+                            "Cannot restore pane into current layout"
+                        );
+                        current.zoomed = false;
+                    }
+                    current
+                        .panes
+                        .insert(pane_index.min(current.panes.len()), pane);
+                    current.active_pane = pane_id;
+                } else {
+                    workspace.layout = kiterm_layout::Layout::Pane(pane_id);
+                    workspace.panes = vec![pane];
+                    workspace.active_pane = pane_id;
+                    workspace.zoomed = false;
+                    manager.workspaces.push(workspace.clone());
+                }
+                manager.active_workspace = Some(workspace.id);
+                tabs
+            }
+        };
+        manager.validate()?;
+        let mut sessions = HashMap::new();
+        for tab in restored_tabs {
+            let wake = ctx.clone();
+            let session = Session::spawn(
+                &self.preferences.shell,
+                &tab.directory,
+                Arc::new(move || wake.request_repaint()),
+            )
+            .with_context(|| format!("Reopen terminal in {}", tab.directory.display()))?;
+            sessions.insert(tab.id, session);
+        }
+        // Commit only after every shell starts. On failure the temporary sessions
+        // are dropped and the history entry remains available for another attempt.
+        self.manager = manager;
+        self.sessions.extend(sessions);
+        self.closed_items.pop();
+        self.reconcile(ctx);
+        self.persist();
+        ctx.request_repaint();
+        Ok(())
+    }
+    fn request_workspace_close(&mut self, id: Uuid) {
+        if self.manager.workspaces.iter().any(|w| w.id == id)
+            && self.pending_workspace_close.map(|(pending, _)| pending) != Some(id)
+        {
+            self.pending_workspace_close = Some((id, true));
+        }
+    }
+    fn workspace_close_modal(&mut self, ctx: &egui::Context) {
+        let Some((id, focus_cancel)) = self.pending_workspace_close else {
+            return;
+        };
+        let Some(workspace) = self.manager.workspaces.iter().find(|w| w.id == id) else {
+            self.pending_workspace_close = None;
+            return;
+        };
+        let name = workspace.name.clone();
+        self.pending_workspace_close = Some((id, false));
+        let mut cancel = false;
+        let mut confirm = false;
+        let modal=egui::Modal::new(egui::Id::new(("confirm-workspace-close",ctx.viewport_id(),id))).show(ctx,|ui| {
+            ui.set_max_width(380.0);
+            ui.heading("Close workspace?");
+            ui.label(format!("Close “{name}”? All terminals and running processes in this workspace will be terminated."));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let response=ui.button("Cancel");
+                if focus_cancel {response.request_focus();}
+                cancel=response.clicked();
+                confirm=ui.button("Close workspace").clicked();
+            });
+        });
+        if cancel || modal.should_close() {
+            self.pending_workspace_close = None;
+            ctx.request_repaint();
+        } else if confirm {
+            self.pending_workspace_close = None;
+            self.close_workspace(id, ctx);
+            self.reconcile(ctx);
+            self.persist();
+            ctx.request_repaint();
+        }
+    }
+    fn reload_configuration(&mut self, ctx: &egui::Context) -> Result<()> {
+        let config =
+            Config::load(&kiterm_platform::config_dir().join("config.toml"))?.unwrap_or_default();
+        let dispatcher = Dispatcher::new(&config.keybindings)?;
+        self.base_font_size = config.font_size;
+        self.preferences = config;
+        self.dispatcher = dispatcher;
+        self.apply_appearance(ctx);
+        self.configuration_reloaded = true;
+        Ok(())
+    }
+    fn apply_appearance(&self, ctx: &egui::Context) {
+        ctx.style_mut(|s| {
+            s.visuals.panel_fill = match self.preferences.theme {
+                Theme::Dark => Color32::from_rgb(24, 26, 32),
+                Theme::Midnight => Color32::from_rgb(13, 18, 29),
+            }
+        });
+        if let Some((bytes, index)) = kiterm_platform::font(&self.preferences.font_family) {
+            let mut fonts = egui::FontDefinitions::default();
+            let mut font = egui::FontData::from_owned(bytes);
+            font.index = index;
+            fonts.font_data.insert("terminal".into(), Arc::new(font));
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .insert(0, "terminal".into());
+            ctx.set_fonts(fonts);
+        }
+    }
+
+    fn report(&mut self, result: Result<()>) {
+        if let Err(e) = result {
+            tracing::error!(error = %e, "Application operation failed");
+            self.error = Some(format!("{e:#}"));
+        }
+    }
+    fn persist(&mut self) {
+        let result = kiterm_persistence::save(
+            &self.state_path,
+            &State::new(self.manager.clone(), self.preferences.clone()),
+        );
+        self.report(result);
+    }
+    fn reconcile(&mut self, ctx: &egui::Context) {
+        let wanted: Vec<_> = self
+            .manager
+            .workspaces
+            .iter()
+            .flat_map(|w| w.panes.iter())
+            .flat_map(|p| p.tabs.iter())
+            .map(|t| (t.id, t.directory.clone()))
+            .collect();
+        let ids: HashSet<_> = wanted.iter().map(|(id, _)| *id).collect();
+        self.sessions.retain(|id, _| ids.contains(id));
+        self.failures.retain(|id, _| ids.contains(id));
+        for (id, directory) in wanted {
+            if self.sessions.contains_key(&id) || self.failures.contains_key(&id) {
+                continue;
+            }
+            let ctx = ctx.clone();
+            match Session::spawn(
+                &self.preferences.shell,
+                &directory,
+                Arc::new(move || ctx.request_repaint()),
+            ) {
+                Ok(session) => {
+                    self.sessions.insert(id, session);
+                }
+                Err(e) => {
+                    self.failures.insert(
+                        id,
+                        format!("Cannot open shell in {}: {e:#}", directory.display()),
+                    );
+                }
+            }
+        }
+    }
+    fn active_pane(&self) -> Option<Uuid> {
+        Some(self.manager.active()?.active_pane)
+    }
+    fn active_terminal(&self) -> Option<Uuid> {
+        Some(self.manager.active()?.active_pane()?.active_tab)
+    }
+    fn command(&mut self, command: kiterm_ui::Command, ctx: &egui::Context) {
+        ctx.request_repaint();
+        match command {
+            kiterm_ui::Command::Action(action) => self.action(action, ctx),
+            kiterm_ui::Command::SelectWorkspace(id) => {
+                self.manager.select(id);
+                self.last_directory_refresh = None;
+                self.persist();
+            }
+            kiterm_ui::Command::FocusPane(id) => {
+                self.focus_pane(id);
+                self.persist();
+            }
+            kiterm_ui::Command::SelectTab(pane, id) => {
+                self.focus_pane(pane);
+                if let Some(p) = self.manager.active_mut().and_then(|w| w.active_pane_mut()) {
+                    if p.tabs.iter().any(|t| t.id == id) {
+                        p.active_tab = id;
+                    }
+                }
+                self.persist();
+            }
+            kiterm_ui::Command::NewTab(pane) => {
+                self.focus_pane(pane);
+                self.action(Action::NewTab, ctx);
+            }
+            kiterm_ui::Command::CloseTab(pane, id) => {
+                self.focus_pane(pane);
+                self.close_tab(id, ctx);
+                self.reconcile(ctx);
+                self.persist();
+            }
+            kiterm_ui::Command::ClosePane(id) => {
+                self.close_pane(id, ctx);
+                self.reconcile(ctx);
+                self.persist();
+            }
+        }
+    }
+    fn close_tab(&mut self, id: Uuid, ctx: &egui::Context) {
+        let mut close_pane = None;
+        let mut close_workspace = None;
+        if let Some(w) = self.manager.active_mut() {
+            if let Some(pane) = w
+                .panes
+                .iter_mut()
+                .find(|p| p.tabs.iter().any(|t| t.id == id))
+            {
+                if pane.tabs.len() > 1 {
+                    pane.close_tab(id);
+                } else if w.panes.len() > 1 {
+                    let pane_id = w
+                        .panes
+                        .iter()
+                        .find(|p| p.tabs.iter().any(|t| t.id == id))
+                        .map(|p| p.id);
+                    close_pane = pane_id;
+                } else {
+                    close_workspace = Some(w.id);
+                }
+            }
+        }
+        if let Some(id) = close_pane {
+            self.close_pane(id, ctx);
+        }
+        if let Some(id) = close_workspace {
+            self.request_workspace_close(id);
+        }
+    }
+    fn refresh_directories(&mut self, ctx: &egui::Context, force: bool) {
+        let interval = std::time::Duration::from_secs(1);
+        if !force
+            && self
+                .last_directory_refresh
+                .is_some_and(|last| last.elapsed() < interval)
+        {
+            return;
+        }
+        self.last_directory_refresh = Some(std::time::Instant::now());
+        let mut changed = false;
+        for w in &mut self.manager.workspaces {
+            for pane in &mut w.panes {
+                for tab in &mut pane.tabs {
+                    if let Some(session) = self.sessions.get(&tab.id).filter(|s| s.exited.is_none())
+                    {
+                        if let Some(pid) = session.process_id() {
+                            if let Ok(directory) = kiterm_platform::process_directory(pid) {
+                                if directory.is_absolute() && directory != tab.directory {
+                                    tab.directory = directory;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            self.persist();
+            ctx.request_repaint();
+        }
+    }
+    fn action(&mut self, action: Action, ctx: &egui::Context) {
+        ctx.request_repaint();
+        use Action::*;
+        match action {
+            ReopenLastClosed => {
+                let result = self.reopen_last_closed(ctx);
+                self.report(result);
+            }
+            SplitRight | SplitDown => {
+                let result = self.split(action == SplitDown, ctx);
+                self.report(result);
+            }
+            FocusLeft | FocusRight | FocusUp | FocusDown => {
+                let geometry = self.geometry();
+                if let Some(tab) = self.manager.active_mut() {
+                    match action {
+                        FocusLeft => {
+                            tab.focus_left(&geometry);
+                        }
+                        FocusRight => {
+                            tab.focus_right(&geometry);
+                        }
+                        FocusUp => {
+                            tab.focus_up(&geometry);
+                        }
+                        _ => {
+                            tab.focus_down(&geometry);
+                        }
+                    }
+                }
+            }
+            ResizePaneLeft | ResizePaneRight | ResizePaneUp | ResizePaneDown => {
+                let geometry = self.geometry();
+                let direction = match action {
+                    ResizePaneLeft => Navigation::Left,
+                    ResizePaneRight => Navigation::Right,
+                    ResizePaneUp => Navigation::Up,
+                    _ => Navigation::Down,
+                };
+                if let Some(tab) = self.manager.active_mut() {
+                    tab.layout
+                        .resize_pane(tab.active_pane, direction, 20.0, &geometry);
+                }
+            }
+            EqualizeSplits => {
+                if let Some(tab) = self.manager.active_mut() {
+                    tab.layout.equalize_splits();
+                }
+            }
+            ToggleSplitZoom => {
+                if let Some(tab) = self.manager.active_mut() {
+                    if tab.layout.panes().len() > 1 {
+                        tab.zoomed = !tab.zoomed;
+                    }
+                }
+            }
+            FlashFocusedPane => {
+                self.flash_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(350));
+            }
+            ClosePane => {
+                if let Some(id) = self.active_pane() {
+                    self.close_pane(id, ctx);
+                }
+            }
+            SelectTab(number) => {
+                if let Some(w) = self.manager.active_mut() {
+                    w.select_tab(number);
+                }
+            }
+            NewWindow => {
+                self.new_window = true;
+            }
+            CloseWindow => {
+                self.close_window = true;
+            }
+            Quit => {
+                self.quit = true;
+            }
+            ToggleFullscreen => {
+                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+            }
+            OpenSettings => {
+                let result = (|| -> Result<()> {
+                    let path = kiterm_platform::config_dir().join("config.toml");
+                    let text = if path.exists() {
+                        std::fs::read_to_string(path)?
+                    } else {
+                        toml::to_string_pretty(&self.preferences)?
+                    };
+                    self.settings = Some(text);
+                    Ok(())
+                })();
+                self.report(result);
+            }
+            ReloadConfiguration => {
+                let result = self.reload_configuration(ctx);
+                self.report(result);
+            }
+            EditWorkspaceDescription => {
+                if let Some(w) = self.manager.active() {
+                    self.dialog = Some(Dialog {
+                        workspace: Some(w.id),
+                        name: w.description.clone(),
+                        directory: String::new(),
+                        focus: true,
+                        description: true,
+                    });
+                }
+            }
+            NewWorkspace => {
+                self.dialog = Some(Dialog {
+                    workspace: None,
+                    name: format!("Workspace {}", self.manager.workspaces.len() + 1),
+                    directory: self.preferences.working_directory.display().to_string(),
+                    focus: true,
+                    description: false,
+                });
+            }
+            RenameWorkspace => {
+                if let Some(w) = self.manager.active() {
+                    self.dialog = Some(Dialog {
+                        workspace: Some(w.id),
+                        name: w.name.clone(),
+                        directory: w.directory.display().to_string(),
+                        focus: true,
+                        description: false,
+                    });
+                }
+            }
+            CloseWorkspace => {
+                if let Some(id) = self.manager.active_workspace {
+                    self.request_workspace_close(id);
+                }
+            }
+            ToggleSidebar => self.preferences.sidebar_visible = !self.preferences.sidebar_visible,
+            SelectWorkspace(n) => {
+                let w = if n == 9 {
+                    self.manager.workspaces.last()
+                } else {
+                    self.manager.workspaces.get(n.saturating_sub(1) as usize)
+                };
+                if let Some(w) = w {
+                    let id = w.id;
+                    self.manager.select(id);
+                }
+            }
+            NextWorkspace => self.manager.cycle(1),
+            PreviousWorkspace => self.manager.cycle(-1),
+            NewTab => {
+                let result = self.new_tab(ctx);
+                self.report(result);
+            }
+            CloseTab => {
+                if let Some(id) = self.active_terminal() {
+                    self.close_tab(id, ctx);
+                }
+            }
+            NextTab => {
+                if let Some(w) = self.manager.active_mut() {
+                    w.cycle_tab(1);
+                }
+            }
+            PreviousTab => {
+                if let Some(w) = self.manager.active_mut() {
+                    w.cycle_tab(-1);
+                }
+            }
+            IncreaseFont => {
+                self.preferences.font_size = (self.preferences.font_size + 1.0).min(48.0)
+            }
+            DecreaseFont => {
+                self.preferences.font_size = (self.preferences.font_size - 1.0).max(8.0)
+            }
+            ResetFont => self.preferences.font_size = self.base_font_size,
+            Copy => {
+                let result = (|| -> Result<()> {
+                    if let Some(session) =
+                        self.active_terminal().and_then(|id| self.sessions.get(&id))
+                    {
+                        if let Some(text) = session.selected_text()? {
+                            kiterm_platform::copy(text)?;
+                        }
+                    }
+                    Ok(())
+                })();
+                self.report(result);
+                return;
+            }
+            Paste => {
+                let result = (|| -> Result<()> {
+                    let text = kiterm_platform::paste()?;
+                    if let Some(session) = self
+                        .active_terminal()
+                        .and_then(|id| self.sessions.get_mut(&id))
+                    {
+                        session.paste(&text)?;
+                    }
+                    Ok(())
+                })();
+                self.report(result);
+                return;
+            }
+            ClearScrollback => {
+                let result = self
+                    .active_terminal()
+                    .and_then(|id| self.sessions.get_mut(&id))
+                    .map(|s| s.clear_scrollback())
+                    .unwrap_or(Ok(()));
+                self.report(result);
+                return;
+            }
+        }
+        self.reconcile(ctx);
+        self.persist();
+    }
+    fn dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
+        let rename = dialog.workspace.is_some();
+        let description = dialog.description;
+        let mut submit = false;
+        let mut cancel = false;
+        egui::Window::new(if description {
+            "Workspace description"
+        } else if rename {
+            "Rename workspace"
+        } else {
+            "New workspace"
+        })
+        .id(egui::Id::new(("workspace-dialog", ctx.viewport_id())))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.label(if description { "Description" } else { "Name" });
+            let response = if description {
+                ui.text_edit_multiline(&mut dialog.name)
+            } else {
+                ui.text_edit_singleline(&mut dialog.name)
+            };
+            if dialog.focus {
+                response.request_focus();
+                dialog.focus = false;
+            }
+            if !rename {
+                ui.label("Working directory (absolute path)");
+                ui.text_edit_singleline(&mut dialog.directory);
+            }
+            ui.horizontal(|ui| {
+                submit = ui
+                    .button(if description {
+                        "Save"
+                    } else if rename {
+                        "Rename"
+                    } else {
+                        "Create"
+                    })
+                    .clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+            submit |= !description && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        if cancel {
+            self.dialog = None;
+            return;
+        }
+        if submit {
+            let result = (|| -> Result<()> {
+                let dialog = self.dialog.as_ref().context("Missing dialog")?;
+                anyhow::ensure!(
+                    dialog.description || !dialog.name.trim().is_empty(),
+                    "Workspace name cannot be empty"
+                );
+                if let Some(id) = dialog.workspace {
+                    if dialog.description {
+                        if let Some(w) = self.manager.workspaces.iter_mut().find(|w| w.id == id) {
+                            w.description = dialog.name.clone();
+                        }
+                    } else {
+                        self.manager.rename(id, dialog.name.clone());
+                    }
+                } else {
+                    let path = PathBuf::from(&dialog.directory);
+                    anyhow::ensure!(
+                        path.is_absolute() && path.is_dir(),
+                        "Choose an existing absolute directory"
+                    );
+                    self.manager
+                        .create(dialog.name.clone(), path.canonicalize()?);
+                }
+                Ok(())
+            })();
+            if result.is_ok() {
+                self.dialog = None;
+                self.reconcile(ctx);
+                self.persist();
+            }
+            self.report(result);
+        }
+    }
+    fn terminal(&mut self, ui: &mut egui::Ui, id: Uuid, rect: Rect) {
+        let response = ui.interact(
+            rect,
+            egui::Id::new(("terminal", id)),
+            egui::Sense::click_and_drag(),
+        );
+        if !self.blocked() && (response.clicked() || response.drag_started()) {
+            self.focus_pane(id);
+            self.persist();
+            ui.ctx().request_repaint();
+        }
+        let Some(terminal_id) = self
+            .manager
+            .active()
+            .and_then(|w| w.panes.iter().find(|p| p.id == id))
+            .map(|p| p.active_tab)
+        else {
+            return;
+        };
+        if let Some(error) = self.failures.get(&terminal_id) {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(16.0)), |ui| {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            });
+            return;
+        }
+        let focused =
+            self.active_pane() == Some(id) && ui.input(|i| i.viewport().focused.unwrap_or(true));
+        let blocked = self.blocked();
+        let Some(session) = self.sessions.get_mut(&terminal_id) else {
+            return;
+        };
+        let cell = kiterm_renderer::cell_size(ui, self.preferences.font_size);
+        let area = rect.shrink(8.0);
+        let result = (|| -> Result<()> {
+            session.resize(
+                (area.width() / cell.x).floor().max(2.0) as u16,
+                (area.height() / cell.y).floor().max(1.0) as u16,
+            )?;
+            let point = |p: egui::Pos2| -> (usize, usize) {
+                (
+                    ((p.y - area.top()) / cell.y).floor().max(0.0) as usize,
+                    ((p.x - area.left()) / cell.x).floor().max(0.0) as usize,
+                )
+            };
+            if !blocked {
+                if response.drag_started() {
+                    if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+                        let (r, c) = point(p);
+                        session.selection_start(
+                            r.min((area.height() / cell.y).floor().max(1.0) as usize - 1),
+                            c.min((area.width() / cell.x).floor().max(2.0) as usize - 1),
+                        )?;
+                    }
+                }
+                if response.dragged() {
+                    if let Some(p) = response.interact_pointer_pos() {
+                        let (r, c) = point(p);
+                        session.selection_update(
+                            r.min((area.height() / cell.y).floor().max(1.0) as usize - 1),
+                            c.min((area.width() / cell.x).floor().max(2.0) as usize - 1),
+                        )?;
+                    }
+                }
+                if response.hovered() {
+                    let delta = ui.input(|i| i.smooth_scroll_delta.y);
+                    if delta.abs() > 0.0 {
+                        let lines = (delta / cell.y).round() as i32;
+                        if lines != 0 {
+                            if session.mode()?.contains(Mode::ALT_SCREEN) {
+                                let sequence = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
+                                for _ in 0..lines.unsigned_abs().min(20) {
+                                    session.write(sequence)?;
+                                }
+                            } else {
+                                session.scroll(lines)?;
+                            }
+                        }
+                    }
+                }
+            }
+            let mut snapshot = session.snapshot()?;
+            if !focused {
+                snapshot.cursor = None;
+            }
+            kiterm_renderer::paint(ui, area, cell, self.preferences.font_size, &snapshot);
+            if let Some(status) = &session.exited {
+                ui.painter().text(
+                    area.left_bottom(),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("[Shell exited: {status}]  Close tab with ⌘W"),
+                    egui::FontId::monospace(12.0),
+                    Color32::LIGHT_RED,
+                );
+            }
+            Ok(())
+        })();
+        self.report(result);
+    }
+    fn input(&mut self, ctx: &egui::Context) {
+        let events = std::mem::take(&mut self.terminal_events);
+        let native_copy = events.iter().any(|e| matches!(e, Event::Copy));
+        let native_paste = events.iter().any(|e| matches!(e, Event::Paste(_)));
+        let mut handled_key = false;
+        let mut current_modifiers = ctx.input(|i| i.modifiers);
+        for event in events {
+            let result = (|| -> Result<()> {
+                match event {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        repeat,
+                        ..
+                    } => {
+                        current_modifiers = modifiers;
+                        if modifiers.mac_cmd
+                            && ((key == egui::Key::C && native_copy)
+                                || (key == egui::Key::V && native_paste))
+                        {
+                            return Ok(());
+                        }
+                        let action = self.dispatcher.dispatch(key, modifiers);
+                        handled_key = action.is_some();
+                        if let Some(action) = action {
+                            if repeat
+                                && matches!(
+                                    action,
+                                    Action::SplitRight
+                                        | Action::SplitDown
+                                        | Action::NewWindow
+                                        | Action::NewTab
+                                        | Action::NewWorkspace
+                                        | Action::ReopenLastClosed
+                                )
+                            {
+                                return Ok(());
+                            }
+                            self.action(action, ctx);
+                        } else if let Some(session) = self
+                            .active_terminal()
+                            .and_then(|id| self.sessions.get_mut(&id))
+                        {
+                            if session.exited.is_none() {
+                                if let Some(bytes) = input::encode(key, modifiers, session.mode()?)
+                                {
+                                    session.write(&bytes)?;
+                                }
+                            }
+                        }
+                    }
+                    Event::Key {
+                        pressed: false,
+                        modifiers,
+                        ..
+                    } => {
+                        current_modifiers = modifiers;
+                        handled_key = false;
+                    }
+                    Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
+                        if !handled_key && !current_modifiers.mac_cmd && !current_modifiers.ctrl {
+                            if let Some(session) = self
+                                .active_terminal()
+                                .and_then(|id| self.sessions.get_mut(&id))
+                            {
+                                if session.exited.is_none() {
+                                    session.write(text.as_bytes())?;
+                                }
+                            }
+                        }
+                    }
+                    Event::Copy => {
+                        let m = egui::Modifiers {
+                            mac_cmd: true,
+                            command: true,
+                            ..egui::Modifiers::NONE
+                        };
+                        if let Some(action) = self.dispatcher.dispatch(egui::Key::C, m) {
+                            self.action(action, ctx);
+                        }
+                    }
+                    Event::Paste(text) => {
+                        let m = egui::Modifiers {
+                            mac_cmd: true,
+                            command: true,
+                            ..egui::Modifiers::NONE
+                        };
+                        if let Some(action) = self.dispatcher.dispatch(egui::Key::V, m) {
+                            if action == Action::Paste {
+                                if let Some(session) = self
+                                    .active_terminal()
+                                    .and_then(|id| self.sessions.get_mut(&id))
+                                {
+                                    session.paste(&text)?;
+                                }
+                            } else {
+                                self.action(action, ctx);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            })();
+            self.report(result);
+            if self.blocked() {
+                break;
+            }
+        }
+    }
+    fn draw(&mut self, ctx: &egui::Context) {
+        let mut errors = Vec::new();
+        for session in self.sessions.values_mut() {
+            if let Err(e) = session.poll() {
+                errors.push(e);
+            }
+        }
+        for error in errors {
+            self.report(Err(error));
+        }
+        // Also recheck child status after EOF; output events drive normal redraws.
+        if self.sessions.values().any(|s| s.awaiting_exit()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        self.refresh_directories(ctx, false);
+        if !self.sessions.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        let blocked = self.blocked();
+        for command in kiterm_ui::chrome(ctx, &self.manager, self.preferences.sidebar_visible) {
+            if !blocked {
+                self.command(command, ctx);
+            }
+        }
+        if let Some(error) = self.error.clone() {
+            egui::TopBottomPanel::bottom(egui::Id::new(("error", ctx.viewport_id()))).show(
+                ctx,
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(Color32::LIGHT_RED, error);
+                        if ui.button("Dismiss").clicked() {
+                            self.error = None;
+                        }
+                    });
+                },
+            );
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(Color32::from_rgb(18, 20, 26)))
+            .show(ctx, |ui| {
+                self.content_bounds = layout_rect(ui.available_rect_before_wrap());
+                if self.manager.active().is_some() {
+                    self.draw_panes(ui);
+                } else {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("Create a workspace with ⌘N");
+                    });
+                }
+            });
+        self.input(ctx);
+        self.dialog(ctx);
+        self.settings_ui(ctx);
+        self.workspace_close_modal(ctx);
+        if self.toast.as_ref().is_some_and(|toast| !toast.show(ctx)) {
+            self.toast = None;
+        }
+        self.sync_focus(ctx);
+    }
+    fn blocked(&self) -> bool {
+        self.dialog.is_some() || self.settings.is_some() || self.pending_workspace_close.is_some()
+    }
+    fn capture_events(&mut self, events: &mut Vec<Event>) {
+        self.terminal_events.clear();
+        let blocked = self.blocked();
+        events.retain(|event| {
+            let keyboard = matches!(
+                event,
+                Event::Key { .. }
+                    | Event::Text(_)
+                    | Event::Copy
+                    | Event::Cut
+                    | Event::Paste(_)
+                    | Event::Ime(_)
+            );
+            let global = match event {
+                Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    ..
+                } => matches!(
+                    self.dispatcher.dispatch(*key, *modifiers),
+                    Some(
+                        Action::OpenSettings
+                            | Action::ReloadConfiguration
+                            | Action::NewWindow
+                            | Action::CloseWindow
+                            | Action::ToggleFullscreen
+                            | Action::Quit
+                    )
+                ),
+                _ => false,
+            };
+            let capture = keyboard && (!blocked || global);
+            if capture {
+                self.terminal_events.push(event.clone());
+            }
+            !capture
+        });
+    }
+    fn sync_focus(&mut self, ctx: &egui::Context) {
+        let active = self.active_terminal();
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true)) && !self.blocked();
+        let mut errors = Vec::new();
+        for (id, session) in &mut self.sessions {
+            if let Err(e) = session.set_focused(focused && Some(*id) == active) {
+                errors.push(e);
+            }
+        }
+        for e in errors {
+            self.report(Err(e));
+        }
+    }
+    fn draw_panes(&mut self, ui: &mut egui::Ui) {
+        let Some(workspace) = self.manager.active() else {
+            return;
+        };
+        let (workspace_id, zoomed, active) =
+            (workspace.id, workspace.zoomed, workspace.active_pane);
+        let multiple = workspace.panes.len() > 1;
+        let mut geometry = self.geometry();
+        let mut resized = false;
+        if !zoomed {
+            for d in &geometry.dividers {
+                let rect = ui_rect(d.rect);
+                let response = ui.interact(
+                    rect,
+                    egui::Id::new(("divider", workspace_id, &d.path)),
+                    if self.blocked() {
+                        egui::Sense::hover()
+                    } else {
+                        egui::Sense::drag()
+                    },
+                );
+                if response.hovered() || response.dragged() {
+                    ui.ctx()
+                        .set_cursor_icon(if d.direction == Direction::Horizontal {
+                            egui::CursorIcon::ResizeHorizontal
+                        } else {
+                            egui::CursorIcon::ResizeVertical
+                        });
+                }
+                if response.dragged() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let offset = if d.direction == Direction::Horizontal {
+                            pos.x - d.bounds.x - d.rect.width / 2.0
+                        } else {
+                            pos.y - d.bounds.y - d.rect.height / 2.0
+                        };
+                        if d.span > 0.0 {
+                            if let Some(tab) = self.manager.active_mut() {
+                                resized |=
+                                    tab.layout.resize_split(&d.path, offset / d.span, &geometry);
+                            }
+                        }
+                    }
+                }
+                if response.drag_stopped() {
+                    self.persist();
+                }
+                let color = if response.hovered() || response.dragged() {
+                    Color32::from_rgb(102, 140, 190)
+                } else {
+                    Color32::from_rgb(54, 60, 72)
+                };
+                ui.painter().rect_filled(rect, 0.0, color);
+            }
+        }
+        if resized {
+            geometry = self.geometry();
+            ui.ctx().request_repaint();
+        }
+        let panes = if zoomed {
+            vec![(active, self.content_bounds)]
+        } else {
+            geometry.panes
+        };
+        let flash = self
+            .flash_until
+            .is_some_and(|time| std::time::Instant::now() < time);
+        if flash {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        let mut close = None;
+        let mut menu_action = None;
+        let mut commands = Vec::new();
+        let home = kiterm_platform::home();
+        for (id, rect) in panes {
+            let rect = ui_rect(rect);
+            let header = Rect::from_min_max(
+                rect.min,
+                egui::pos2(
+                    rect.right(),
+                    (rect.top() + kiterm_ui::PANE_HEADER_HEIGHT).min(rect.bottom()),
+                ),
+            );
+            let terminal_rect =
+                Rect::from_min_max(egui::pos2(rect.left(), header.bottom()), rect.max);
+            if let Some(pane) = self
+                .manager
+                .active()
+                .and_then(|w| w.panes.iter().find(|p| p.id == id))
+            {
+                commands.extend(kiterm_ui::pane_header(
+                    ui,
+                    header,
+                    pane,
+                    if self.active_pane() == Some(id) && flash {
+                        Color32::from_rgb(58, 69, 86)
+                    } else if self.active_pane() == Some(id) {
+                        Color32::from_rgb(35, 38, 45)
+                    } else {
+                        Color32::from_rgb(24, 26, 31)
+                    },
+                    multiple,
+                    !self.blocked(),
+                    &home,
+                ));
+            }
+            ui.scope_builder(
+                egui::UiBuilder::new().id_salt(id).max_rect(terminal_rect),
+                |ui| self.terminal(ui, id, terminal_rect),
+            );
+            if !self.blocked() {
+                let response =
+                    ui.interact(rect, egui::Id::new(("pane-menu", id)), egui::Sense::hover());
+                response.context_menu(|ui| {
+                    for (label, action) in [
+                        ("Split right", Action::SplitRight),
+                        ("Split down", Action::SplitDown),
+                        ("Equalize splits", Action::EqualizeSplits),
+                        ("Toggle pane zoom", Action::ToggleSplitZoom),
+                    ] {
+                        if ui.button(label).clicked() {
+                            menu_action = Some((id, action));
+                            ui.close();
+                        }
+                    }
+                    if multiple && ui.button("Close pane").clicked() {
+                        close = Some(id);
+                        ui.close();
+                    }
+                });
+            }
+        }
+        for command in commands {
+            self.command(command, ui.ctx());
+        }
+        if let Some(id) = close {
+            self.close_pane(id, ui.ctx());
+            self.reconcile(ui.ctx());
+            self.persist();
+            ui.ctx().request_repaint();
+        }
+        if let Some((id, action)) = menu_action {
+            self.focus_pane(id);
+            self.action(action, ui.ctx());
+        }
+    }
+    fn settings_ui(&mut self, ctx: &egui::Context) {
+        let Some(text) = &mut self.settings else {
+            return;
+        };
+        let mut open = true;
+        let mut save = false;
+        egui::Window::new("Settings · config.toml")
+            .id(egui::Id::new(("settings", ctx.viewport_id())))
+            .open(&mut open)
+            .default_size([620.0, 460.0])
+            .show(ctx, |ui| {
+                ui.label("TOML configuration. Save and apply validates before changing settings.");
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(text)
+                                .code_editor()
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                save = ui.button("Save and apply").clicked();
+            });
+        if save {
+            let result = (|| -> Result<()> {
+                let text = self.settings.as_ref().context("Settings closed")?;
+                let config: Config = toml::from_str(text)?;
+                config.validate()?;
+                let path = kiterm_platform::config_dir().join("config.toml");
+                std::fs::create_dir_all(path.parent().context("Config path")?)?;
+                std::fs::write(path, text)?;
+                self.reload_configuration(ctx)?;
+                self.persist();
+                Ok(())
+            })();
+            self.report(result);
+        }
+        if !open {
+            self.settings = None;
+            ctx.request_repaint();
+        }
+    }
+    fn propagate_configuration(&mut self, ctx: &egui::Context) {
+        let mut config = if std::mem::take(&mut self.configuration_reloaded) {
+            Some(self.preferences.clone())
+        } else {
+            None
+        };
+        for (_, window) in &mut self.windows {
+            if std::mem::take(&mut window.configuration_reloaded) {
+                config = Some(window.preferences.clone());
+            }
+        }
+        if let Some(config) = config {
+            // The originating window already validated config and applied shared fonts/style.
+            self.preferences = config.clone();
+            self.base_font_size = config.font_size;
+            match Dispatcher::new(&config.keybindings) {
+                Ok(d) => self.dispatcher = d,
+                Err(e) => {
+                    self.report(Err(e));
+                    return;
+                }
+            }
+            self.persist();
+            for (_, window) in &mut self.windows {
+                window.preferences = config.clone();
+                window.base_font_size = config.font_size;
+                window.dispatcher = self.dispatcher.clone();
+                window.persist();
+            }
+            ctx.request_repaint();
+        }
+    }
+    fn draw_windows(&mut self, ctx: &egui::Context) {
+        self.propagate_configuration(ctx);
+        let mut requests = Vec::new();
+        if std::mem::take(&mut self.new_window) {
+            requests.push(self.preferences.clone());
+        }
+        for (_, window) in &mut self.windows {
+            if std::mem::take(&mut window.new_window) {
+                requests.push(window.preferences.clone());
+            }
+        }
+        for preferences in requests {
+            let uuid = Uuid::new_v4();
+            let id = egui::ViewportId::from_hash_of(uuid);
+            let mut manager = WorkspaceManager::default();
+            manager.create("Workspace 1".into(), preferences.working_directory.clone());
+            let path = self
+                .state_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("windows")
+                .join(format!("{uuid}.json"));
+            match App::new(manager, preferences, path) {
+                Ok(mut window) => {
+                    window.reconcile(ctx);
+                    self.windows.push((id, window));
+                }
+                Err(e) => self.report(Err(e)),
+            }
+        }
+        for (id, window) in &mut self.windows {
+            ctx.show_viewport_immediate(
+                *id,
+                egui::ViewportBuilder::default()
+                    .with_title("Kiterm")
+                    .with_inner_size([1180.0, 760.0])
+                    .with_min_inner_size([640.0, 360.0]),
+                |ctx, _| {
+                    ctx.input_mut(|i| window.capture_events(&mut i.events));
+                    window.draw(ctx);
+                    if ctx.input(|i| i.viewport().close_requested()) {
+                        window.close_window = true;
+                    }
+                },
+            );
+        }
+        self.quit |= self.windows.iter().any(|(_, w)| w.quit);
+        let previous_count = self.windows.len();
+        self.windows.retain_mut(|(_, window)| {
+            if window.close_window {
+                window.persist();
+                window.sessions.clear();
+                false
+            } else {
+                true
+            }
+        });
+        if self.windows.len() != previous_count {
+            ctx.request_repaint();
+        }
+        if !self.quit
+            && !self.root_hidden
+            && (self.close_window || ctx.input(|i| i.viewport().close_requested()))
+        {
+            self.persist();
+            self.sessions.clear();
+            self.close_window = false;
+            if self.windows.is_empty() {
+                self.quit = true;
+            } else {
+                self.root_hidden = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+        }
+        if self.root_hidden && self.windows.is_empty() {
+            self.quit = true;
+        }
+        if self.quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self
+            .windows
+            .iter()
+            .any(|(_, w)| w.new_window || w.close_window || w.quit || w.configuration_reloaded)
+        {
+            ctx.request_repaint();
+        }
+    }
+}
+fn layout_rect(rect: Rect) -> LayoutRect {
+    LayoutRect {
+        x: rect.left(),
+        y: rect.top(),
+        width: rect.width().max(0.0),
+        height: rect.height().max(0.0),
+    }
+}
+fn ui_rect(rect: LayoutRect) -> Rect {
+    Rect::from_min_size(
+        egui::pos2(rect.x, rect.y),
+        egui::vec2(rect.width, rect.height),
+    )
+}
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.capture_events(&mut raw.events);
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.root_hidden {
+            self.draw(ctx);
+        }
+        self.draw_windows(ctx);
+    }
+    fn on_exit(&mut self) {
+        self.persist();
+        self.sessions.clear();
+        for (_, window) in &mut self.windows {
+            window.persist();
+            window.sessions.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

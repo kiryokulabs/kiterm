@@ -1,0 +1,26 @@
+[package]
+name = "kiterm-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+eframe.workspace = true
+wgpu.workspace = true
+egui.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+kiterm-layout = { path = "../layout" }
+kiterm-workspace = { path = "../workspace" }
+kiterm-keybindings = { path = "../keybindings" }
+kiterm-config = { path = "../config" }
+kiterm-platform = { path = "../platform" }
+kiterm-persistence = { path = "../persistence" }
+kiterm-pty = { path = "../pty" }
+kiterm-terminal = { path = "../terminal" }
+kiterm-renderer = { path = "../renderer" }
+kiterm-ui = { path = "../ui" }
+toml.workspace = true
