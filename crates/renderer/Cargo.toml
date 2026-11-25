@@ -1,0 +1,10 @@
+[package]
+name = "kiterm-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+egui.workspace = true
+kiterm-terminal = { path = "../terminal" }
