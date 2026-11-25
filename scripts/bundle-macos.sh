@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+[ "$(uname -s)" = Darwin ] || { echo "macOS is required" >&2; exit 1; }
+cd "$(dirname "$0")/.."
+cargo build --release -p kiterm-app
+bundle=target/Kiterm.app
+mkdir -p "$bundle/Contents/MacOS"
+cp target/release/kiterm-app "$bundle/Contents/MacOS/kiterm"
+cat > "$bundle/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Kiterm</string>
+<key>CFBundleDisplayName</key><string>Kiterm</string>
+<key>CFBundleIdentifier</key><string>dev.kiterm.terminal</string>
+<key>CFBundleExecutable</key><string>kiterm</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+codesign --force --sign - "$bundle"
+printf 'Created %s\n' "$bundle"
