@@ -68,6 +68,38 @@ pub struct Snapshot {
     pub cursor: Option<(usize, usize)>,
     pub cursor_shape: CursorShape,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Palette {
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+    pub ansi: [[u8; 3]; 16],
+}
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            foreground: [210, 215, 225],
+            background: [18, 20, 26],
+            ansi: [
+                [29, 31, 38],
+                [224, 108, 117],
+                [152, 195, 121],
+                [229, 192, 123],
+                [97, 175, 239],
+                [198, 120, 221],
+                [86, 182, 194],
+                [205, 210, 220],
+                [92, 99, 112],
+                [239, 122, 132],
+                [174, 213, 143],
+                [239, 209, 151],
+                [126, 190, 249],
+                [212, 150, 231],
+                [119, 205, 216],
+                [245, 245, 245],
+            ],
+        }
+    }
+}
 pub struct Session {
     emulator: Arc<Mutex<Emulator>>,
     pty: Pty,
@@ -75,6 +107,7 @@ pub struct Session {
     pub title: String,
     pub exited: Option<String>,
     size: (u16, u16),
+    palette: Palette,
 }
 impl Session {
     pub fn spawn(shell: &str, directory: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self> {
@@ -107,7 +140,24 @@ impl Session {
             title: String::new(),
             exited: None,
             size: (80, 24),
+            palette: Palette::default(),
         })
+    }
+    /// Update emulator defaults/history without restarting the PTY or clearing cells.
+    pub fn configure(
+        &mut self,
+        palette: Palette,
+        history: usize,
+        shape: CursorShape,
+        blinking: bool,
+    ) -> Result<()> {
+        self.lock()?.term.set_options(Config {
+            scrolling_history: history,
+            default_cursor_style: ansi::CursorStyle { shape, blinking },
+            ..Config::default()
+        });
+        self.palette = palette;
+        Ok(())
     }
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Emulator>> {
         self.emulator
@@ -126,7 +176,7 @@ impl Session {
                 Event::ColorRequest(index, format) => {
                     let rgb = {
                         let e = self.lock()?;
-                        e.term.colors()[index].unwrap_or_else(|| palette(index))
+                        e.term.colors()[index].unwrap_or_else(|| palette(index, &self.palette))
                     };
                     self.pty.write(format(rgb).as_bytes())?;
                 }
@@ -255,12 +305,10 @@ impl Session {
             let resolve = |color: Color| -> [u8; 3] {
                 let rgb = match color {
                     Color::Spec(rgb) => rgb,
-                    Color::Indexed(i) => {
-                        content.colors[i as usize].unwrap_or_else(|| palette(i as usize))
-                    }
-                    Color::Named(name) => {
-                        content.colors[name as usize].unwrap_or_else(|| palette(name as usize))
-                    }
+                    Color::Indexed(i) => content.colors[i as usize]
+                        .unwrap_or_else(|| palette(i as usize, &self.palette)),
+                    Color::Named(name) => content.colors[name as usize]
+                        .unwrap_or_else(|| palette(name as usize, &self.palette)),
                 };
                 [rgb.r, rgb.g, rgb.b]
             };
@@ -308,35 +356,23 @@ impl Session {
 }
 pub use alacritty_terminal::term::TermMode as Mode;
 pub use alacritty_terminal::vte::ansi::CursorShape as CursorStyle;
-fn palette(index: usize) -> Rgb {
-    const ANSI: [[u8; 3]; 16] = [
-        [29, 31, 38],
-        [224, 108, 117],
-        [152, 195, 121],
-        [229, 192, 123],
-        [97, 175, 239],
-        [198, 120, 221],
-        [86, 182, 194],
-        [205, 210, 220],
-        [92, 99, 112],
-        [239, 122, 132],
-        [174, 213, 143],
-        [239, 209, 151],
-        [126, 190, 249],
-        [212, 150, 231],
-        [119, 205, 216],
-        [245, 245, 245],
-    ];
+fn palette(index: usize, colors: &Palette) -> Rgb {
     let [r, g, b] = match index {
-        0..=15 => ANSI[index],
+        0..=15 => colors.ansi[index],
         16..=231 => {
             let n = index - 16;
             let v = |n: usize| if n == 0 { 0 } else { (55 + n * 40) as u8 };
             [v(n / 36), v(n / 6 % 6), v(n % 6)]
         }
         232..=255 => [8 + ((index - 232) * 10) as u8; 3],
-        n if n == NamedColor::Background as usize => [18, 20, 26],
-        _ => [210, 215, 225],
+        n if n == NamedColor::Background as usize => colors.background,
+        n if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&n) => {
+            colors.ansi[n - NamedColor::DimBlack as usize].map(|v| (v as f32 * 0.65) as u8)
+        }
+        n if n == NamedColor::DimForeground as usize => {
+            colors.foreground.map(|v| (v as f32 * 0.65) as u8)
+        }
+        _ => colors.foreground,
     };
     Rgb { r, g, b }
 }
@@ -366,5 +402,50 @@ mod tests {
         assert!(e.term.mode().contains(TermMode::ALT_SCREEN));
         e.feed(b"\x1b[?1049l");
         assert_eq!(e.term.grid()[Point::new(Line(0), Column(0))].c, 'R');
+    }
+}
+
+#[cfg(all(test, unix))]
+mod options_tests {
+    use super::*;
+    #[test]
+    fn live_palette_history_and_cursor_defaults_preserve_the_shell_and_truecolors() {
+        let mut session = Session::spawn("/bin/sh", Path::new("/tmp"), Arc::new(|| {})).unwrap();
+        let pid = session.process_id();
+        let palette = Palette {
+            foreground: [11, 22, 33],
+            background: [44, 55, 66],
+            ansi: [[77, 88, 99]; 16],
+        };
+        session
+            .configure(palette, 3, CursorShape::Underline, true)
+            .unwrap();
+        {
+            let mut e = session.lock().unwrap();
+            e.feed(b"\x1b[2J\x1b[H\x1b[31mA\x1b[38;2;1;2;3mB\x1b[0mC");
+            assert_eq!(e.term.cursor_style().shape, CursorShape::Underline);
+            assert!(e.term.cursor_style().blinking);
+        }
+        let s = session.snapshot().unwrap();
+        let cell = |col| s.cells.iter().find(|c| c.row == 0 && c.col == col).unwrap();
+        assert_eq!(cell(0).foreground, [77, 88, 99]);
+        assert_eq!(cell(1).foreground, [1, 2, 3]);
+        assert_eq!(cell(2).foreground, [11, 22, 33]);
+        assert_eq!(cell(2).background, [44, 55, 66]);
+        assert_eq!(session.process_id(), pid);
+        let mut e = session.lock().unwrap();
+        e.feed(b"\x1b[2 q");
+        assert_eq!(
+            e.term.cursor_style().shape,
+            CursorShape::Block,
+            "Application cursor requests must still work"
+        );
+        for _ in 0..80 {
+            e.feed(b"line\r\n");
+        }
+        assert!(
+            e.term.grid().total_lines() <= 27,
+            "Only 3 history lines beyond 24 screen rows"
+        );
     }
 }

@@ -1322,6 +1322,7 @@ name = "kiterm-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "eframe",
  "egui",
  "kiterm-config",
@@ -1390,8 +1391,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "core-foundation",
  "fontdb",
  "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -1399,6 +1404,7 @@ name = "kiterm-pty"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "kiterm-platform",
  "libc",
  "portable-pty",
  "tracing",
@@ -1427,7 +1433,9 @@ name = "kiterm-ui"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "kiterm-config",
  "kiterm-keybindings",
+ "kiterm-platform",
  "kiterm-workspace",
  "uuid",
 ]

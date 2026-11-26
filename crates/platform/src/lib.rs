@@ -1,9 +1,21 @@
+mod menu;
+pub mod metrics;
+pub use menu::{SettingsMenu, SettingsMenuAction};
+
 use anyhow::{Context, Result};
 use std::{
     env,
     path::{Path, PathBuf},
 };
 
+/// Set the native application name before winit creates its standard menus.
+pub fn set_application_name(name: &str) {
+    #[cfg(target_os = "macos")]
+    objc2_foundation::NSProcessInfo::processInfo()
+        .setProcessName(&objc2_foundation::NSString::from_str(name));
+    #[cfg(not(target_os = "macos"))]
+    let _ = name;
+}
 pub fn home() -> PathBuf {
     env::var_os("HOME")
         .map(PathBuf::from)
@@ -25,16 +37,25 @@ pub fn config_dir() -> PathBuf {
     if let Some(path) = env::var_os("KITERM_CONFIG_DIR") {
         return path.into();
     }
+    env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| Path::new(path).is_absolute())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"))
+        .join("kiterm")
+}
+/// Previous macOS preferences location; state storage remains unchanged.
+pub fn legacy_config_file() -> Option<PathBuf> {
+    // Explicit test/profile directories must remain isolated from normal settings.
+    if env::var_os("KITERM_CONFIG_DIR").is_some() {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
-        home().join("Library/Application Support/Kiterm")
+        Some(home().join("Library/Application Support/Kiterm/config.toml"))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home().join(".config"))
-            .join("kiterm")
+        None
     }
 }
 pub fn data_dir() -> PathBuf {
@@ -64,11 +85,31 @@ pub fn paste() -> Result<String> {
         .context("Paste failed")
 }
 
+/// Enumerate installed families once when opening Settings, not every frame.
+pub fn font_families() -> Vec<String> {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    let mut names: Vec<String> = db
+        .faces()
+        .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
+        .collect();
+    names.push("Hack Nerd Font Mono".into());
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup();
+    names
+}
+
 /// Resolve installed fonts here; core rendering never accesses OS font paths.
 pub fn font(family: &str) -> Option<(Vec<u8>, u32)> {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
-    let families = [fontdb::Family::Name(family), fontdb::Family::Monospace];
+    // Ghostty/CoreText and fontdb can expose different family aliases.
+    let alias = match family {
+        "IosevkaTerm NF" => "IosevkaTerm Nerd Font",
+        "Hack NF" => "Hack Nerd Font",
+        other => other,
+    };
+    let families = [fontdb::Family::Name(family), fontdb::Family::Name(alias)];
     let id = db.query(&fontdb::Query {
         families: &families,
         ..Default::default()
