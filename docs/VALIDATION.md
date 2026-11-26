@@ -62,3 +62,82 @@ Current results supersede the historical initial-build blocker below:
    missing directories and invalid TOML. Confirm existing state is not overwritten.
 7. Run `./scripts/bundle-macos.sh`; launch `target/Kiterm.app` using Finder/open.
 8. Update this record with actual outcomes. M1 is not complete before these pass.
+
+## Graphical settings acceptance
+
+1. Open macOS Kiterm → Settings… with the mouse, then try Cmd+, too.
+2. Select each included theme and inspect the preview; cancel once and verify
+   the active terminal/theme is unchanged. Save a theme and verify all windows.
+3. Search installed fonts in the dropdown, choose one, inspect icons/accented
+   preview text, spacing and selection. Save; existing shell PIDs must survive.
+4. Set a separate UI font, header/sidebar text sizes, comfortable density, padding,
+   divider width and full paths. Inspect at normal and large font sizes.
+5. Select Follow system and change macOS light/dark appearance; verify both ANSI
+   terminal defaults and application chrome change, without restarting sessions.
+6. Copy themes/example.toml to a custom filename, change colors, refresh/select
+   it, save/reload. Invalid/deleted files should show errors and allow Settings.
+7. Change cursor shape/blink, scrollback and scroll/resize speeds; test shell and
+   Vim, nested panes, background terminals and mouse divider dragging.
+8. Add an invalid/conflicting shortcut; saving must be disabled. Correct it,
+   save, close Settings, then test the new binding and normal shell control keys.
+9. Check workspace close confirmation remains on by default; explicitly disable
+   and test it, then enable it again. Pane/tab/window/quit semantics are unchanged.
+10. Restart Kiterm; settings and workspace structure should restore from disk.
+
+This checklist is for local desktop acceptance; automated checks do not claim
+that visual inspection or actual manual mouse/keyboard testing has occurred.
+
+### Opacity desktop check
+
+With another window behind Kiterm, open Settings → Appearance and set opacity to
+85%, save, then try 50% and 100%. Inspect empty cells, text and terminal padding:
+the default background should be uniformly translucent, text/headers solid, and
+100% fully opaque. Test additional native windows and a restart. Cancel must keep
+the previous value. Non-default application background colors remain opaque.
+
+### System footer desktop check
+
+- Inspect the 24px footer at normal/minimum window width and with Light/Dark themes.
+- CPU/GPU meters should change with actual workloads; RAM/disk tooltips should give
+  meaningful system totals. Disk means capacity, not I/O speed.
+- Unsupported GPU counters must show —, not a simulated 0%. Allow ~2 seconds for
+  initial CPU deltas; sparklines build from real samples over time.
+- Compare clock to the computer's local time, including with no workspaces open.
+- Open another window; both should use shared metric readings. Check shell input,
+  pane resize, transparency and that toasts stay above the footer.
+- Close the application and verify no metrics worker remains.
+
+### Responsive footer update
+
+- Workspace tests: 88 passed, 6 opt-in tests ignored; strict all-target Clippy,
+  workspace check, formatting and release build passed on macOS.
+- Both opt-in native metrics/host checks passed explicitly. Region and local IP
+  came from native APIs; no public IP or physical-country lookup is claimed.
+- Geometry tests cover six widths, exact halves, compact/full text, worst-case
+  100% metric values and IPv6 ellipsis. Existing real-shell footer test passes.
+- First test run failed on an overly strict assertion counting egui's own border
+  line as application output. Replaced that assertion with actual center-divider
+  geometry verification; the full suite was rerun and passed.
+- Desktop acceptance still needed: resize from full to half-screen, inspect
+  compact labels/bars and metadata, hover full IPv6/date, disconnect/reconnect
+  network (allow ~5 seconds), and compare region to macOS region settings.
+
+### Battery / power / interface traffic update
+
+- macOS workspace suite: 98 passed, 6 opt-in ignored. Formatting, workspace check,
+  strict all-target Clippy and release build passed.
+- Both native host/metrics checks passed explicitly: real Wi-Fi classification,
+  internal battery percentage + AC/not-charging state, 64-bit counters and rate.
+- Tests cover native battery dictionaries, complete/truncated routing messages,
+  monotonic rate deltas/reset/switch/missing baselines, Linux sysfs/proc fixtures,
+  and compact/full footer geometry with all new fields populated.
+- Linux cross-check attempted offline but blocked by missing cached
+  fontconfig-parser; only a macOS Rust target is installed. Linux-specific
+  reader fixtures execute on macOS; no Linux hardware/desktop success claimed.
+- Release process launched with isolated temp config/data and /bin/sh, then
+  stopped via Ctrl+C. Existing macOS XPC warnings remain; this is not visual
+  acceptance of the native footer.
+- Local checklist: plug/unplug charger, observe charging vs not-charging tooltip,
+  test a battery-less machine, transfer data, switch Wi-Fi/Ethernet, disconnect,
+  and shrink to half-screen. Allow five seconds for macOS metadata changes and
+  two readings for rates. On Linux also check absent/restricted sysfs nodes.

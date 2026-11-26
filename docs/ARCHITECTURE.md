@@ -53,7 +53,7 @@
 | keybindings | Configurable shortcut matching → action enum; egui key types |
 | config | Validated defaults and TOML loading |
 | persistence | Schema validation, JSON load/atomic save |
-| platform | Directories, shell defaults, installed fonts, system clipboard |
+| platform | Directories, shell defaults, installed fonts, system clipboard, native settings menu, system counters |
 
 `renderer` does not know workspaces, tabs or PTY internals. GPU resources are
 owned by eframe's wgpu integration, never by `WorkspaceManager`.

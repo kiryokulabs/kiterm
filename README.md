@@ -6,7 +6,7 @@ webview, external terminal UI, Swift, Electron, Tauri, Docker, or async runtime.
 
 **Pane-tab update:** every pane has its own path header and terminal tabs. Cmd+T
 opens a terminal in the focused pane; there is no global terminal tab bar or pane
-focus outline. Workspace tests (44), strict Clippy, checks and release build pass
+focus outline. Workspace tests (102), strict Clippy, checks and release build pass
 on macOS. See [pane-tab behavior and migration](docs/PANE_TABS.md); native visual
 acceptance still requires a local desktop check.
 
@@ -58,20 +58,46 @@ Closing a whole workspace requires confirmation, including when its final termin
 is closed. Cancel/Esc keeps all sessions running; Cancel is focused initially.
 Closing an ordinary terminal or pane remains immediate. Switching never closes sessions.
 
+## System status footer
+
+A thin colored footer shows system CPU/GPU/RAM/disk-capacity meters and sparklines,
+with compact display on narrow windows. The left half is metrics; the right half
+shows battery/power, interface traffic, connection type, local IP and region/date/time. Public IP is hidden when unavailable;
+OS region is not physical location. GPU statistics depend on driver support; missing
+counters show — rather than 0%. Sampling is shared across windows and runs outside
+the UI thread. Battery/network readers support macOS and Linux; CPU/GPU/RAM/disk
+collectors remain macOS-only. Linux hardware execution has not been verified here. [Details](docs/STATUS_BAR.md).
+
 ## Configuration and state
+
+On macOS, use the native OS menu bar: **Kiterm → Settings…** opens graphical
+settings with theme/font selectors, previews, UI/behavior controls and shortcut editing; **Kiterm → Reload Configuration** applies the saved file.
+These mouse actions target the focused Kiterm window and preserve winit's standard
+About/Services/Hide/Quit entries. Existing configurable shortcuts are unchanged.
+Appearance also offers terminal background opacity (0–100%); text and controls
+remain solid. The global native menu extension is macOS-only for now. See [all settings](docs/SETTINGS.md)
+for presets, custom theme files, validation, limits and staged Save/Cancel behavior.
 
 macOS files:
 
 ```
-~/Library/Application Support/Kiterm/config.toml
+~/.config/kiterm/config.toml
 ~/Library/Application Support/Kiterm/state.json
 ```
 
-Copy [config.example.toml](config.example.toml) to `config.toml` if desired; no
-manual configuration is needed. Restart to apply config edits. A supplied TOML
-file takes precedence over persisted preferences. When absent, preferences
-(including font size and sidebar visibility) restore from JSON. ⌘0 resets to the
-font size at application launch.
+Kiterm creates its starter configuration on first launch; no manual setup is
+needed. Explicit TOML fields override saved preferences; omitted fields retain
+them (including font size and sidebar visibility). Cmd+Shift+, reloads TOML/fonts.
+⌘0 resets to the font size at application launch. Existing legacy macOS config is
+copied into the new directory without deleting the original. XDG_CONFIG_HOME and
+KITERM_CONFIG_DIR are supported. See [config.example.toml](config.example.toml).
+
+Your normal Oh My Zsh / Powerlevel10k configuration is loaded without editing your
+dotfiles. IosevkaTerm NF is preferred; an embedded Nerd Font supplies missing
+icons even on clean machines. Kiterm-only additions and a portable prompt preset
+live beside config.toml. New users can opt into the same shell libraries with
+`sh ~/.config/kiterm/setup-shell.sh` after first launch. Details and limitations:
+[shell configuration](docs/SHELL_CONFIGURATION.md).
 
 `keybindings`, when supplied, replaces the entire default list. Each entry has a
 `shortcut` and `action`; action names are listed in
@@ -99,6 +125,8 @@ KITERM_CONFIG_DIR=/tmp/kiterm-config KITERM_DATA_DIR=/tmp/kiterm-data cargo run
 cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+# macOS: exercise actual AppKit menus/callbacks on the process main thread
+KITERM_TEST_NATIVE_MENU=1 cargo test -p kiterm-platform --test native_menu
 # Real PTY tests: shell, session independence, resize, vim, macOS top
 cargo test -p kiterm-terminal --test pty -- --ignored --test-threads=1
 ```
@@ -128,9 +156,10 @@ run on macOS; no bundle has been produced yet in the restricted environment.
   Removing the final pane with Ctrl+D is refused.
 - No terminal mouse-reporting protocol, hyperlinks, images, advanced keyboard
   protocols, ligatures or accessibility-specific terminal navigation.
-- Basic cell text/color/cursor rendering; no bold/italic face selection or cursor
-  blinking. Unicode width/combining state comes from Alacritty; visible glyphs
-  depend on installed/fallback fonts. Complex-script cell shaping is not verified.
+- Basic cell text/color/cursor rendering with configurable cursor shape/blinking;
+  no bold/italic face selection. Unicode width/combining state comes from Alacritty; visible glyphs
+  use an embedded Nerd Font fallback. Other glyphs depend on installed fonts;
+  complex-script cell shaping is not verified.
 - macOS is the initial target. Linux X11/Wayland windowing features are enabled,
   but Linux builds and its clipboard/control-key behavior are not tested. Live
   working-directory lookup is macOS-only; denied/unsupported lookups retain the

@@ -8,16 +8,27 @@ spatial navigation, resizing and native windows retain their existing components
 ## UI and shortcuts
 
 - Every pane, including a single-pane workspace, has a compact path/tab header.
+  Each terminal tab has its own thin border around a terminal icon and path, with
+  inner padding and a gap between tabs. Each tab is at most 240 logical pixels
+  wide (less in narrow panes); long labels ellipsize on one line while the tooltip
+  retains the complete path. Its icon matches the hover new-terminal
+  action. The surrounding terminal surface does not gain a focus outline.
 - No workspace-wide “Terminal 1 / Terminal 2” bar remains.
-- Focus changes the pane header's background, never outlines the terminal area.
-  The existing flash action briefly highlights the header instead of a border.
-- Cmd+T / header + opens a fresh shell in that pane, inheriting its selected
+- Focus uses a 2px top line above only the selected terminal tab in the focused
+  pane, not across the header row. Its color follows the theme foreground; all
+  headers share the same background. Flash briefly accents that tab line.
+- Cmd+T / hover-only new-terminal icon opens a fresh shell in that pane, inheriting its selected
   terminal's current directory. The split layout and other panes do not change.
+- Header hover reveals three small vector icons: new terminal, split right (Cmd+D)
+  and split down (Cmd+Shift+D). Actions target that header's pane, even if another
+  pane has keyboard focus. The strip reserves its space while hidden to avoid
+  layout jumps. No persistent + or × buttons remain; pane closing is also in the
+  existing context menu.
 - Header path labels select local terminals. Cmd+Shift+[ / ], Ctrl+Tab /
   Ctrl+Shift+Tab and Ctrl+1–9 also operate within the focused pane.
-- Cmd+W / terminal × closes one terminal. Closing its last terminal closes that
+- Cmd+W closes one terminal. Closing its last terminal closes that
   pane, or requests workspace-close confirmation if it was the final pane.
-- Ctrl+D / pane × still closes a pane and all its terminals. Ctrl+D refuses to
+- Ctrl+D still closes a pane and all its terminals. Ctrl+D refuses to
   remove the final pane; Cmd+W can close its final terminal/workspace.
 - Cmd+Shift+T reopens the last closed pane or confirmed workspace (last closed,
   first reopened). Workspace order, names, paths, tabs, focus and layout are kept.
@@ -63,7 +74,7 @@ As before, restart creates fresh processes rather than restoring running jobs.
 
 - `cargo fmt --all -- --check`: passed.
 - `cargo check --workspace --offline`: passed.
-- `cargo test --workspace --offline`: **44 passed**, 3 older opt-in PTY tests ignored.
+- `cargo test --workspace --offline`: **84 passed**, 5 opt-in PTY tests ignored.
 - `cargo clippy --workspace --all-targets --offline -- -D warnings`: passed.
 - `cargo build --release --offline`: passed.
 - Explicit shell/resize and interactive Vim PTY tests: **2 passed**; top excluded
@@ -74,8 +85,9 @@ independent shell PIDs and output, hidden-session survival, input routing, local
 keyboard selection/closing, split resizing, all-terminal pane closure and fresh
 process restoration. Native macOS tests verify both process-directory lookup and
 header metadata after an actual `cd`, including new-shell directory inheritance.
-Headless egui mouse/paint tests verify local header +, clickable path tabs, terminal
-×, headers in every pane, no global terminal bar and no pane focus outline.
+Headless egui mouse/paint tests verify hover-only local new-terminal/split actions,
+clickable path tabs, keyboard closing, headers in every pane, no global terminal
+bar and a foreground-colored top focus line without an active-header fill.
 Migration tests verify backup integrity, all-terminal retention, active geometry,
 atomic schema-2 round trips and corrupt/future-state protection.
 

@@ -417,3 +417,1007 @@ Deliver Cmd+Shift+T for the last closed pane or workspace.
 - crates/keybindings/src/lib.rs — action, default and dispatch regression.
 - crates/config/src/lib.rs — exact previous-default migration and tests.
 - README.md, docs/PANE_TABS.md, config.example.toml — shortcut and limitations.
+
+---
+## Goal
+Support the user's Oh My Zsh/Powerlevel10k appearance and portable Kiterm settings.
+
+## Instructions
+- Store Kiterm preferences in ~/.config/kiterm, with room for future settings.
+- Reuse personal shell configuration without copying aliases/private machine data.
+- Other users must be able to install the same portable prompt setup.
+
+## Discoveries
+- A real interactive login Zsh reports omz=1, p10k=1, nerdfont-complete already.
+- Existing Kiterm preference is Menlo; Ghostty uses IosevkaTerm NF. Missing glyph
+  support, not failure to read .zshrc, explains the absent prompt icons.
+- Sandbox disallows writes to HOME and causes expected shell-plugin cache/history
+  warnings during diagnostics. Do not edit real dotfiles from tools.
+- Engram tools unavailable; this file records discoveries/decisions instead.
+
+## Accomplished
+- Chose a bundled Nerd Font fallback and installed-font aliases, preserving custom
+  fonts. Config moves to XDG ~/.config/kiterm; old state remains in its original
+  data directory and old explicit config is preserved/migrated without deletion.
+- Plan: isolated Zsh startup forwarding personal dotfiles plus editable Kiterm
+  zshrc/p10k preset. Optional explicit dependency installer; no automatic network
+  downloads or vendoring personal shell config/dependencies.
+
+## Next Steps
+- Implement, test shell forwarding/fonts/config migration, then release build.
+
+## Relevant Files
+- crates/platform/src/lib.rs, crates/config/src/lib.rs — paths/config initialization.
+- crates/renderer/src/lib.rs — embedded font fallback.
+- crates/pty/src/lib.rs — scoped Zsh startup integration.
+
+## Final Validation — Shell styling / XDG configuration
+
+## Goal
+Reuse personal Oh My Zsh/Powerlevel10k and offer portable Kiterm settings.
+
+## Instructions
+- Preferences live in ~/.config/kiterm (XDG_CONFIG_HOME/KITERM_CONFIG_DIR supported).
+- Do not copy personal shell aliases, paths or credentials into the repository.
+
+## Discoveries
+- Personal OMZ and p10k were already loaded: real-PTY diagnosis and an explicit
+  opt-in test confirm their functions exist. Menlo lacked prompt icon coverage.
+- Iosevka's names include both IosevkaTerm NF and IosevkaTerm Nerd Font. Try the
+  requested family before its alias; never silently pick an arbitrary OS fallback.
+- Automatically writing all preferences into TOML would freeze runtime font-size
+  and sidebar changes. Generated TOML only fixes the font; omitted fields merge
+  with persisted preferences. Explicit user fields always win.
+- Sandbox prevents writing real HOME; no user dotfiles or real config were edited.
+  Engram mem_* tools unavailable; discoveries are persisted here instead.
+
+## Accomplished
+- Embedded unmodified Hack Nerd Font Mono 3.4.0 fallback, with original embedded
+  license reproduced beside the font. Configured installed fonts keep priority.
+- Added XDG settings initialization and legacy config migration (copy, not move),
+  preserving custom files, runtime preferences, keybindings and existing state path.
+  Explicit KITERM_CONFIG_DIR stays isolated from the normal legacy config.
+- Added Zsh-only startup forwarding, preserving custom ZDOTDIR/startup order/logout,
+  normal personal dotfiles and the already configured personal p10k prompt.
+- Shipped editable Kiterm zshrc and a sanitized lean/Kanagawa-style p10k preset.
+  Standalone binaries create these plus an optional installer in the config dir.
+- Installer explicitly clones official shell libraries only on user request,
+  without sudo, dotfile edits, automatic updates, or app-initiated downloads.
+- 50 workspace tests passed; 4 opt-in PTY tests ignored by default. Explicit tests
+  for shell/resize/independence, interactive Vim and existing OMZ/p10k: 3 passed.
+- Formatting, workspace check, strict all-target Clippy, shell syntax, diff check
+  and release build passed.
+- Started the release executable with isolated /private/tmp config/state paths.
+  Starter files were generated correctly and the process remained running until
+  stopped; macOS XPC warnings occurred. No native visual acceptance claimed.
+
+## Next Steps
+- Restart cargo run --release to create ~/.config/kiterm and inspect the native
+  font/prompt appearance. New users may run sh ~/.config/kiterm/setup-shell.sh.
+- Optional network installation was not run (restricted DNS); actual installed
+  libraries and fixture startup selection were tested instead.
+
+## Relevant Files
+- crates/platform/src/lib.rs — XDG/legacy paths and installed font family aliases.
+- crates/config/src/lib.rs — config initialization, overlay parsing, assets/tests.
+- crates/pty/src/lib.rs, crates/pty/Cargo.toml, Cargo.lock — Zsh startup environment.
+- crates/renderer/src/lib.rs, assets/fonts/ — embedded Nerd Font/fallback and tests.
+- crates/app/src/main.rs — initialize settings, merge reload, apply fonts.
+- assets/shell/ — startup forwarding and portable editable shell/prompt presets.
+- scripts/setup-shell.sh — explicit optional installer, embedded into the binary.
+- crates/terminal/tests/pty.rs — existing user OMZ/p10k real-PTY regression.
+- docs/SHELL_CONFIGURATION.md, README.md, config.example.toml — setup and limitations.
+
+---
+## Goal
+Expose existing settings in the operating system's native menu bar.
+
+## Instructions
+- Settings must be mouse-accessible, not only reachable through keybindings.
+- Use real macOS menus, not an egui imitation of the system menu bar.
+
+## Discoveries
+- winit already installs About/Services/Hide/Quit in the native application menu,
+  but Kiterm never adds Settings or Reload Configuration to it.
+- Existing objc2 0.6.5 / AppKit/Foundation 0.3.2 bindings are already transitive
+  dependencies; direct macOS-only declarations can reuse them without a new
+  menu toolkit or Swift. NSMenuItem targets are weak and need an owned lifetime.
+- Engram tools unavailable; preference and implementation decision recorded here.
+
+## Accomplished
+- Chose to extend winit's existing menu with the two actual configuration actions,
+  preserving native system entries and configurable keyboard dispatch.
+- No fake theme/font preference panels; menu opens the existing settings editor.
+
+## Next Steps
+- Implement native targets/lifetime/wakeup and route clicks to the focused window.
+- Validate native callbacks, configuration access and existing shortcut behavior.
+
+## Relevant Files
+- crates/platform/src/ — isolate AppKit menu integration.
+- crates/app/src/main.rs — route menu commands through existing actions.
+
+## Final Validation — Native settings menu
+
+## Goal
+Make configuration accessible with the mouse from the real macOS menu bar.
+
+## Instructions
+- Preserve existing native menu entries, shortcuts, sessions and window behavior.
+
+## Discoveries
+- winit initializes its NSMenu before app creation; extending its first submenu
+  preserves About/Services/Hide/Quit. Set NSProcessInfo's name before winit starts
+  so cargo-run menus identify the app as Kiterm rather than kiterm-app.
+- AppKit NSMenuItem targets are weak; retain the Rust NSObject subclass and remove
+  owned items before dropping it. Callback events wake egui instead of polling.
+- OS menu tracking can temporarily omit viewport focus. Remember the last focused
+  viewport and avoid routing settings into a hidden/closed root window.
+- AppKit tests must run on the process main thread, so a separate harness-free,
+  explicit opt-in integration target is used. No GUI requirement added to normal
+  workspace tests. Engram tools unavailable; findings persisted here instead.
+
+## Accomplished
+- Added actual Settings… and Reload Configuration entries to the native Kiterm
+  application menu. They use existing centralized OpenSettings/ReloadConfiguration
+  actions, opening the current TOML editor rather than nonfunctional future panels.
+- Menu key equivalents remain empty intentionally: configurable keybindings still
+  run through the existing dispatcher, without stale native shortcut overrides or
+  duplicate keyboard actions. Existing system menu items remain unchanged.
+- macOS-only AppKit code stays in platform. Direct declarations reuse already
+  resolved objc2/AppKit/Foundation versions; no Swift or extra menu framework.
+- 53 workspace tests passed; 4 opt-in PTY tests remain ignored by default. Native
+  AppKit test passed: real menu insertion, preserved existing entries, selector
+  dispatch exactly once, idle-loop wakeup and cleanup. App tests cover settings,
+  focused-window routing and hidden root fallback without restarting PTYs.
+- Formatting, workspace check, strict all-target Clippy, release build and diff
+  checks passed. An initial unused-import Clippy failure was fixed before rerunning.
+- Release started with isolated /private/tmp config/data and remained running until
+  stopped. macOS XPC warnings occurred; no visual/manual mouse acceptance claimed.
+
+## Next Steps
+- Restart cargo run --release and check Kiterm → Settings… with the mouse.
+- Native global application menu is macOS-only; Linux keeps existing settings
+  shortcuts for now. Full graphical settings/theme panels remain future work.
+
+## Relevant Files
+- crates/platform/src/menu.rs — native menu ownership, targets, queue and wakeup.
+- crates/platform/src/lib.rs — exported menu API and native application naming.
+- crates/platform/Cargo.toml, Cargo.lock — existing macOS binding dependencies/tests.
+- crates/platform/tests/native_menu.rs — explicit main-thread real AppKit check.
+- crates/app/src/main.rs — install menu and route commands to focused window.
+- crates/app/src/tests.rs — three settings/window/session regression tests.
+- README.md, docs/ARCHITECTURE.md, docs/PANE_TABS.md — usage/tests/platform scope.
+
+---
+## Goal
+Implement real graphical settings for themes, fonts, UI and terminal behavior.
+
+## Instructions
+- Reuse native Settings menu and central TOML configuration; preserve live PTYs.
+- Include presets/custom TOML themes, system appearance, installed font selection,
+  spacing, separate UI font, sidebar/header/divider settings, cursor/scrollback,
+  scrolling/resize speed, shell/directory, workspace confirmation and shortcuts.
+- Focus remains header-only. No ligatures/advanced shaping in this milestone.
+
+## Discoveries
+- Current themes only affect panel fill; terminal ANSI/default colors and renderer
+  selection/cursor colors are hardcoded. Proper themes must update terminal palette
+  resolution as well as egui visuals and pane chrome.
+- Alacritty 0.25.1 supports Term::set_options for live history/cursor defaults; no
+  PTY restart is needed. Truecolor and OSC colors must remain application-owned.
+- Engram tools unavailable; progress/decisions recorded here.
+
+## Accomplished
+- Chose staged graphical settings with a real font/color preview, validation and
+  atomic Save and apply. Keep advanced TOML editing and existing config keys.
+- Configuration stays UI-independent; terminal palette/options remain independent
+  of configuration/UI crates. App coordinates updates across native windows.
+
+## Next Steps
+- Implement config/theme foundation, terminal/renderer options, UI and settings.
+- Add automated coverage and run full Cargo/native/PTY validation.
+
+## Relevant Files
+- crates/config, terminal, renderer, ui, platform, app — existing responsibility split.
+
+## Settings progress — configuration/rendering integrated
+- Extended backward-compatible Config with real theme/font/UI/behavior fields,
+  validation, atomic TOML save and example custom theme generation.
+- Added complete palettes (Dark/Light/Midnight/Kanagawa/Catppuccin/System), scoped
+  custom theme loading and hex-color serialization. Truecolor/OSC colors stay owned
+  by terminal programs. Terminal crate takes palette/options, not UI configuration.
+- Graphical settings use staged drafts, inline validation, defaults/cancel/save,
+  Advanced TOML and the same rendering/font pipeline for previews.
+- Live options update every existing/background terminal without restarting PTYs;
+  workspace confirmation remains enabled by default and is explicitly configurable.
+- Font selection uses installed families plus the embedded fallback. GUI click tests
+  discovered egui ComboBox closes on any internal click by default: changed only
+  font pickers to CloseOnClickOutside, closing explicitly after selecting a family,
+  so the search box can actually be typed into. Regression test exercises this.
+- Large padding/header settings increase minimum split dimensions; padding clamps
+  safely when window compression makes a terminal too small. Fractional wheel
+  movement accumulates per terminal so low scroll-speed settings remain usable.
+- Config paths are stored per App for isolated tests; normal windows share the
+  standard ~/.config/kiterm location. No user's real settings were written.
+
+## Final Validation — Graphical configuration
+
+## Goal
+Deliver selectable themes/fonts and real UI/terminal behavior configuration.
+
+## Instructions
+- Settings accessible by the native macOS menu and existing configurable shortcut.
+- Preserve live/background sessions, workspace/pane/tab lifecycles and header focus.
+- No ligatures or unrelated terminal features; no writes to personal HOME in tools.
+
+## Discoveries
+- Themes require default/ANSI resolution in Session.snapshot and OSC color-query
+  replies, not post-processing RGB cells: explicit application colors stay intact.
+- Alacritty set_options updates history/cursor defaults without PTY recreation.
+- Extra line/character spacing must drive both mouse selection and PTY dimensions.
+- Font-picker search needs CloseOnClickOutside with explicit selection-close;
+  click tests must distinguish its search text from an identically named result.
+- egui windows need a sizing frame before paint-based GUI click tests. Preview
+  font families must already exist on the first frame a Settings window opens.
+- Large UI fonts need taller pane headers, wider controls and a viewport-relative
+  Settings scroll area to keep Save accessible. Regression covers max font sizes.
+- Explicit theme selection without a colors table must clear saved color overrides;
+  otherwise changing presets in TOML can appear ineffective after JSON restoration.
+- Engram mem_* tools unavailable; this document persists findings/decisions.
+
+## Accomplished
+- Added Appearance, Fonts, Interface, Behavior, Shortcuts and Advanced TOML sections.
+  Staged drafts, preview, reset, cancel, validation and atomic Save and apply work.
+  Reopening Settings does not discard its current unsaved draft.
+- Included Kiterm Dark/Light, Midnight, Kanagawa, Catppuccin Mocha and system theme.
+  Added real terminal/UI color pickers, 16 ANSI colors and custom TOML themes.
+  First launch generates themes/example.toml; invalid/deleted themes remain
+  recoverable via Settings. Manual overrides explicitly take precedence.
+- Added installed-font search, embedded fallback, independent interface family/size,
+  real renderer-based Unicode/icon/color/cursor preview and cell spacing controls.
+- Added sidebar/header text sizing, width/visibility, compact/comfortable spacing,
+  padding, divider width, full/home-abbreviated paths and dynamic pane minimums.
+- Added cursor shape/blink with idle repaints, live scrollback limit, fractional
+  wheel-speed accumulation, keyboard resize step, default shell/directory and
+  explicit workspace-close confirmation toggle (default remains safe/enabled).
+- Added shortcut add/remove/action selection/reset with central Dispatcher conflict
+  validation. Existing shell control input and configured bindings remain intact.
+- Changes update every window/background Session's palette/options with unchanged
+  PIDs. Shell changes only affect new sessions; no restart is performed by Save.
+- Old flat config/theme names and version-2 JSON states remain compatible; optional
+  fields use defaults. Config path is per App, allowing isolated GUI save tests.
+- 69 workspace tests passed, 4 older opt-in PTY tests ignored by default. Explicit
+  shell/resize/independence, interactive Vim and installed OMZ/p10k tests: 3 passed.
+  Real main-thread AppKit menu/callback/wakeup/cleanup check passed.
+- cargo fmt/check, strict all-target Clippy, release build and diff checks passed.
+  Fixed reported build/Clippy/test errors rather than leaving failed validation.
+- Launched final release with isolated /private/tmp config/data. Starter custom
+  theme was generated and process stayed running until stopped; macOS XPC warnings
+  occurred. This is not a claim of visual/manual desktop acceptance.
+
+## Next Steps
+- Restart cargo run --release; review native Settings visually using the new
+  docs/VALIDATION.md checklist at normal and large sizes on the desktop.
+- Linux execution, ligatures/advanced shaping and external theme/config watchers
+  remain untested/unimplemented. Only workspace-close confirmation is configurable;
+  pane/tab/window/application-close semantics are intentionally unchanged.
+
+## Relevant Files
+- crates/app/src/settings.rs — graphical staged editor and actual font/cell preview.
+- crates/app/src/main.rs — config application, live sessions/colors/UI and persistence.
+- crates/app/src/tests.rs — real-PTY GUI click/save/cancel/theme/metrics regressions.
+- crates/config/src/{lib,theme}.rs — options, colors/presets/custom files, atomic save/tests.
+- crates/terminal/src/lib.rs — UI-independent palette/options and history/cursor tests.
+- crates/renderer/src/lib.rs — themed selection/cursor, cell spacing and UI font isolation.
+- crates/ui/src/lib.rs, crates/ui/Cargo.toml — configurable sidebar/path headers/dividers.
+- crates/platform/src/lib.rs — installed font-family enumeration.
+- docs/SETTINGS.md, config.example.toml — complete settings schema/usage/limitations.
+- README.md, docs/PANE_TABS.md, docs/SHELL_CONFIGURATION.md, docs/VALIDATION.md — updated usage/testing.
+
+---
+## Goal
+Add configurable real terminal background opacity through Settings.
+
+## Instructions
+- User wants to see windows/desktop behind the terminal, not a color-only effect.
+- Preserve text readability and existing settings/session behavior.
+
+## Discoveries
+- Window builders currently disable compositor transparency; eframe's default GPU
+  clear color is also partly opaque. Both must change, not only cell colors.
+- Terminal background is painted by CentralPanel, renderer rect fill, and default
+  cells. Alpha on these stacked layers would yield the wrong effective opacity.
+- eframe 0.32.3 selects a transparency-capable wgpu alpha mode from the ROOT
+  viewport's transparent flag. Request it at creation for root and extra windows
+  so opacity can change without rebuilding windows or PTYs.
+- Engram tools unavailable; discovery and decisions persisted here instead.
+
+## Accomplished
+- Chose one translucent default-background layer in the content panel. Renderer
+  paints text/cursor/selection and non-default application backgrounds on top.
+  Interface controls and text remain opaque; explicit app background colors retain
+  their existing opacity, matching default-background transparency semantics.
+
+## Next Steps
+- Add validated opacity field and Appearance slider/preview, transparent windows,
+  zero-alpha framebuffer clear, tests, docs and release/native smoke validation.
+
+## Relevant Files
+- crates/config/src/lib.rs — persisted opacity and validation.
+- crates/app/src/{main,settings}.rs — OS transparency and graphical setting.
+- crates/renderer/src/lib.rs — avoid redundant opaque/default background layers.
+
+## Final Validation — Terminal opacity
+
+## Goal
+Provide actual desktop-visible terminal background transparency through Settings.
+
+## Instructions
+- User prefers a slightly translucent terminal; expose a control rather than
+  imposing a new default. Keep text and application controls readable.
+
+## Discoveries
+- Enabling a transparent OS window is necessary but insufficient: eframe's default
+  clear color and redundant default cell backgrounds would still hide the desktop.
+- One translucent CentralPanel background plus skipped default cell fills prevents
+  opacity compounding; renderer continues painting non-default backgrounds normally.
+- eframe requests transparency-capable wgpu surfaces from the root viewport flag,
+  so both initial/native child builders enable transparency even at 100% opacity.
+- Engram mem_* tools unavailable; persistence falls back to this document.
+
+## Accomplished
+- Added background_opacity (0–1, finite, default 1) to persisted TOML/JSON-compatible
+  Config, with old-state/default/roundtrip/invalid-value coverage.
+- Added Appearance's 0–100% Terminal background opacity slider and checkerboard
+  preview. Cancel preserves the active value; Save and apply persists/reloads it
+  and shares it across existing windows without recreating shells or windows.
+- Enabled transparent native window creation and zero-alpha GPU clears. Removed
+  opaque renderer underlays/default cell repaints; text, selection, cursor, sidebar,
+  headers and settings remain opaque. Non-default app backgrounds remain opaque.
+- 74 workspace tests passed, 4 existing opt-in PTY tests ignored by default.
+  New tests cover RGBA endpoints, default-layer composition, opaque foregrounds,
+  zero GPU clear, graphical staging/save/reload and live PTY preservation.
+  Existing cross-window test also verifies opacity propagation with original PIDs.
+- Formatting, check, strict all-target Clippy, release build and diff checks passed.
+- Started release at opacity 0.85 with isolated /private/tmp config/state and /bin/sh;
+  process stayed running until stopped. macOS XPC warnings occurred. This does not
+  establish native compositor/visual desktop acceptance; user desktop check remains.
+
+## Next Steps
+- Restart cargo run --release, then Settings → Appearance → Terminal background
+  opacity; try 85% with another window behind it, save, test extra windows/restart.
+- Check docs/VALIDATION.md. No blur/vibrancy or translucency of non-default app
+  backgrounds added; unsupported GPU/compositor transparency can remain opaque.
+
+## Relevant Files
+- crates/config/src/lib.rs — field/default/validation/serialization regression.
+- crates/app/src/main.rs — transparent root/child windows, clear color and one base layer.
+- crates/app/src/settings.rs — percentage slider and checkerboard opacity preview.
+- crates/renderer/src/lib.rs — RGBA helper and no opaque default-background repaints.
+- crates/app/src/tests.rs — compositing, staging/save/reload and cross-window tests.
+- config.example.toml, docs/SETTINGS.md, docs/VALIDATION.md — usage/limits/checklist.
+- README.md, docs/PANE_TABS.md — current settings description and test count.
+
+---
+## Goal
+Add a thin, colorful system-metrics footer with CPU/GPU/RAM/disk and local time.
+
+## Instructions
+- Real metrics, not decorative/fabricated percentages. Include compact graphs.
+- GPU is optional: missing/unsupported driver statistics must show unavailable.
+- Preserve terminal sessions, transparency, workspace layout and native menus.
+
+## Discoveries
+- macOS exposes host CPU ticks and VM statistics through existing libc bindings.
+- IOAccelerator PerformanceStatistics on this Mac reports Device Utilization %
+  (observed via ioreg, Apple M5). Read it directly with IOKit/CF APIs, not a spawned
+  shell/ioreg process every frame. Drivers without the key remain unavailable.
+- Use physical-memory usage excluding purgeable pages, including wired/compressor
+  pages; disk is capacity unavailable to the user on the system filesystem, not I/O.
+- Engram tools unavailable; preference/discoveries persist in this document.
+
+## Accomplished
+- Chose one root-owned background sampler shared by all windows, ~1 Hz and a
+  bounded 60-sample history. No terminal/GPU work in the sampler, no async runtime.
+- Footer draws theme-based small meters/sparklines and local computer time; no
+  unnecessary preference framework or unrelated UI changes.
+
+## Next Steps
+- Implement isolated native collection, background lifecycle, footer, tests and docs.
+
+## Relevant Files
+- crates/platform/src/metrics/ — macOS counters and portable sampling/history data.
+- crates/ui/src/footer.rs — thin themed meter/sparkline painting.
+- crates/app/src/main.rs — one sampler shared across viewports and local clock.
+
+## Footer metric compatibility discovery
+- Live native sampling initially returned RAM unavailable even though CPU/GPU/disk
+  worked. Current libc's vm_statistics64 has 104 words while this Mac kernel
+  returns a valid 40-word prefix. Requiring exact structure size incorrectly
+  rejected a supported response. Now accept only replies covering all consumed
+  fields through internal_page_count; reject genuinely short/failed replies.
+- Added a regression for the versioned VM prefix. Live test then passed with real
+  CPU, GPU, 32 GiB physical memory and system-volume capacity values. No zero-filled
+  RAM estimate or synthetic GPU percentage was substituted.
+
+## Final Validation — Thin system metrics footer
+
+## Goal
+Add a colorful btop-inspired footer with real system metrics and local time.
+
+## Instructions
+- Keep the strip thin and read-only; include actual meters/history, not fake data.
+- GPU availability is driver-dependent. Disk is capacity, not I/O throughput.
+
+## Discoveries
+- IOAccelerator Device Utilization % is exposed on this Mac and reads without sudo.
+  Its registry/CF values need dynamic type/range validation and owned-handle cleanup.
+- Current libc VM structure includes 104 words; the kernel returns a supported
+  40-word prefix. Check all consumed fields, not exact newest structure length.
+- CPU requires consecutive tick samples and wrapping-safe deltas; no initial fake 0%.
+- Existing parallel config-test directory names used wall time alone. Rare same-tick
+  collisions caused a migration test to read another test's default config. Added
+  a per-process atomic suffix to the test helper only; five repeated config-suite
+  runs and the complete workspace suite then passed. No production config change.
+- Local wall time is independent of monotonic sample-age checks. Empty applications
+  still require a one-second repaint deadline to keep their clock current.
+- Engram tools unavailable; preference, discoveries and final summary persisted here.
+
+## Accomplished
+- Added a 24px full-window bottom strip with themed colored caps, usage bars and
+  real-history sparklines (up to 60 samples). Clock uses the computer's local time.
+- Added root-owned background sampling shared by native windows, ~1 Hz, bounded
+  memory and explicit worker/native-handle cleanup. No external metric commands,
+  btop dependency, sudo, async runtime or terminal process restarts.
+- Native macOS counters report normalized CPU, optional busiest GPU utilization,
+  physical RAM and system-volume unavailable capacity. Hover tooltips show GiB and
+  metric definitions. Missing/stale counters display —; genuine zero remains 0%.
+- Footer uses existing theme palette and remains opaque/readable with transparent
+  terminals. Existing resize path adjusts PTY dimensions for the reserved height.
+  Toast offset was raised just enough to avoid overlapping the new strip.
+- Reused existing locked CoreFoundation and chrono versions as direct dependencies;
+  all macOS-specific FFI stays in platform, not UI/workspace/terminal crates.
+- 84 workspace tests passed; 5 opt-in tests ignored by default. Added CPU/wrap,
+  versioned VM prefix, GPU type/range, bounded history, stale/zero, worker shutdown,
+  graph/strip/minimum-width, local clock and live shell preservation regressions.
+- Explicit live macOS test passed with real CPU, GPU, RAM and disk values. Explicit
+  native AppKit menu test passed. Formatting/check/strict all-target Clippy/release
+  build/diff checks passed. Earlier reported validation errors were fixed/retested.
+- Final release launched using isolated /private/tmp config/state, /bin/sh and
+  opacity 0.85, remained running until stopped. macOS XPC warnings occurred; no
+  native screenshot/manual visual acceptance is claimed.
+
+## Next Steps
+- Restart cargo run --release and inspect footer colors/graphs/clock on desktop.
+- Follow docs/VALIDATION.md at minimum width, across themes/extra windows and with
+  actual CPU/GPU workloads. Native collectors currently support macOS only; other
+  platforms show unavailable counters plus local time until their collector exists.
+
+## Relevant Files
+- crates/platform/src/metrics/{mod,macos}.rs — sampler, native counters and tests.
+- crates/platform/{src/lib.rs,Cargo.toml} — exported metrics and existing CF binding.
+- crates/ui/src/footer.rs — themed thin footer, meters/sparklines/tooltips/tests.
+- crates/ui/{src/lib.rs,Cargo.toml} — exported footer and toast clearance.
+- crates/app/{src/main.rs,Cargo.toml} — shared worker/history, chrono clock, lifecycle.
+- crates/app/src/tests.rs — actual footer layout/clock/shell regressions.
+- crates/config/src/lib.rs — test-only unique temporary-directory suffix.
+- Cargo.lock — direct existing dependency references, no new external versions.
+- docs/STATUS_BAR.md, README.md, docs/{ARCHITECTURE,PANE_TABS,VALIDATION}.md — behavior/limits/tests.
+
+---
+## Goal
+Make the footer responsive, allocate exactly 50% to metrics and 50% to host/date info.
+
+## Instructions
+- User wants country/public/local IP/date from the computer, without external dependencies.
+- Small/half-screen windows must keep metrics understandable, not overlap/cut them off.
+
+## Discoveries
+- Existing metric values have a fixed x-offset and width cutoff; they are clipped at
+  small widths. Allocate dynamic text widths and omit sparklines before losing labels.
+- Configured OS region is not physical location. Public NAT/VPN egress IP cannot
+  reliably be inferred from local hardware/network interfaces. Do not invent values.
+- Asked asynchronously whether OS region is acceptable and whether external IP lookup
+  is allowed. Pending reply: honor the stated no-external-query constraint, explicitly
+  label OS region and show unavailable public IP with a truthful tooltip.
+- Engram tools unavailable; preferences/decisions persisted in this document.
+
+## Accomplished
+- Plan: exact center split, compact meters, adaptive metadata/date text with ellipsis
+  and full tooltips; collect native region/interface info in the existing worker.
+- No new third-party packages or external geolocation/IP calls. Existing native CF,
+  SystemConfiguration and getifaddrs APIs are sufficient for OS-region and local IP.
+
+## Next Steps
+- Implement data collection, responsive painting, tests, docs and native/release checks.
+
+## Relevant Files
+- crates/platform/src/metrics — native host/network snapshot beside real counters.
+- crates/ui/src/footer.rs — exact halves and responsive rendering.
+- crates/app/src/main.rs — coherent local date/time formatting.
+
+### Compaction recovery
+Recovered the responsive-footer plan: existing implementation is intact; pending work
+is exact 50/50 layout, compact metrics and native region/local-network metadata.
+Public egress IP is unavailable without external discovery; do not fake geolocation.
+Engram tools remain unavailable, so this session summary is persisted here.
+
+---
+## Goal
+Make the footer readable at half-screen width and split it equally between metrics
+and computer/network/date information.
+
+## Instructions
+- Exactly 50% left metrics / 50% right information; no new dependencies or external
+  network calls. Region is configuration, not physical geolocation; asked for
+  clarification asynchronously, no reply during implementation.
+
+## Discoveries
+- Fixed value offsets and hiding cells below 70px caused small-window metric loss.
+  Values now align dynamically; sparklines disappear before labels/percentages.
+- Native CFLocale country code works on older macOS than NSLocale.regionCode.
+- SystemConfiguration primary interface plus getifaddrs gives local addresses
+  without probes. Loopback/link-local/multicast are not useful LAN candidates.
+- Public NAT/VPN egress IP cannot reliably come from local hardware; PUB stays —.
+- Engram tools unavailable; implementation decisions/preferences persisted here.
+
+## Accomplished
+- Exact center split before padding, thin meters retained in compact mode, dynamic
+  metadata labels/date formatting and true ellipsis/full hover info for long IPv6.
+- OS region/local IP/interface read in existing background sampler every ~5 seconds.
+- Date/time generated from one chrono local timestamp and repainted each second.
+- Workspace: 88 tests passed, 6 opt-in ignored. Both live native host/counter checks
+  passed separately; fmt, workspace check, strict all-target Clippy and release pass.
+- Fixed first-run test's incidental egui border-count assumption; full rerun passed.
+- Release smoke process launched using isolated config/data and /bin/sh. It stayed
+  running until Ctrl+C; macOS XPC warnings persist. No visual/manual acceptance.
+  Initial smoke command used nonexistent kiterm binary; corrected to kiterm-app.
+- Refreshed code graph (928 nodes / 3303 edges); no new packages or telemetry.
+
+## Next Steps
+- User should visually inspect full/half-screen footer, hover metadata and reconnect
+  network; compare configured region to OS settings. Launch: cargo run --release.
+- Physical country/public-IP discovery remain unsupported under no external calls.
+  Await user preference before adding a network-based source.
+
+## Relevant Files
+- crates/platform/src/metrics/{mod,macos,host}.rs — host snapshot/native collection.
+- crates/ui/src/footer.rs — equal halves, responsive painting and geometry tests.
+- crates/app/src/{main,tests}.rs — coherent date/time and regression assertions.
+- README.md, docs/{STATUS_BAR,VALIDATION,SESSION}.md — behavior, limits, checks.
+
+---
+## Goal
+Move the footer region to the far right beside date/time, without REG/R labels.
+
+## Instructions
+- User requires the final group to read ES · DATE · TIME.
+
+## Discoveries
+- egui rounds galley widths; ceil fixed field reservations and floor wrap widths
+  prevent fractional-pixel clipping with the new grouped text.
+
+## Accomplished
+- Combined region/date/time in the last right-aligned field; removed standalone
+  region label, preserved public/local IP ordering and compact display.
+- Updated UI geometry/text tests and app clock assertions. Focused tests passed.
+- Engram tools unavailable; decisions/preferences recorded in this file.
+
+## Next Steps
+- Inspect the footer locally with cargo run --release.
+
+## Relevant Files
+- crates/ui/src/footer.rs — final region/date/time group and layout tests.
+- crates/app/src/tests.rs — updated clock assertions.
+- docs/STATUS_BAR.md — corrected display description.
+
+Validation: full workspace tests passed; strict Clippy and release build passed. No manual visual check claimed.
+
+---
+## Goal
+Remove unavailable public IP from footer and widen metric sparklines.
+
+## Instructions
+- User prefers no public-IP field when unavailable; wants percentages closer to
+  the left labels so charts can use more space. Keep existing halves/compact mode.
+
+## Discoveries
+- Public IP has no collector, only an unavailable label; removing its UI field
+  requires no change to native sampling or network behavior.
+- Chart width was fixed at 42px; now it occupies the space after label/value,
+  reserving enough room for 100% so changing readings do not move the graph.
+
+## Accomplished
+- Removed public-IP label/tooltip, kept LAN and right-aligned region/date/time.
+- Left-aligned percentages next to metric labels and expanded charts responsively.
+- UI suite: eight tests passed, including expanded-chart geometry at 1200/1920px
+  and existing narrow-window/IPv6/50%-split tests.
+- Engram tools unavailable; preferences and decisions captured here instead.
+
+## Next Steps
+- Complete workspace tests, strict Clippy and release checks; visual review local.
+
+## Relevant Files
+- crates/ui/src/footer.rs — field removal, dynamic chart geometry and regression tests.
+
+### Final validation
+Workspace suite: 89 passed, 6 opt-in ignored; workspace check, strict all-target
+Clippy, fmt, diff checks and release build passed. Desktop visual acceptance was
+not performed. README/status-bar documentation updated. Remaining step is local
+visual review with cargo run --release; implementation/checks are complete.
+
+---
+## Goal
+Discuss optional computer information for the footer's right half; no implementation requested.
+
+## Discoveries
+- Native power-source APIs expose battery/power supply information; ProcessInfo
+  provides thermal state (not universal temperature readings) and uptime.
+- Native network path/interface APIs expose local connection properties, not
+  proof of Internet availability. Hardware/data availability varies by platform.
+
+## Accomplished
+- Researched official Apple documentation for locally readable optional fields.
+- Proposed optional battery, network/activity, thermal-state and uptime fields,
+  keeping the narrow footer uncluttered. No application source changes.
+- Engram memory tools unavailable; session context persisted here.
+
+## Next Steps
+- Await user's choice before adding any footer fields/settings.
+
+## Relevant Files
+- None changed in application code.
+
+---
+## Goal
+Add battery/power, interface traffic rates and connection type to the footer on
+macOS and Linux, without external services or new packages.
+
+## Instructions
+- Preserve the exact footer halves, compact layout and region/date/time end group.
+- Hide battery on machines without one. Do not fake unknown counters as zero.
+
+## Discoveries
+- macOS IFMIB_IFDATA returns 64-bit byte counters; getifaddrs byte counters are
+  narrower and can wrap quickly, so use sysctl's native ifmibdata instead.
+- SCNetworkInterface type identifies Wi-Fi/Ethernet; en0 alone is ambiguous.
+- Linux exposes battery state/online through power_supply sysfs and 64-bit traffic
+  through net sysfs. Select default-route interface; avoid summing VPN+physical
+  traffic. Peripheral scope=Device batteries must not masquerade as laptop power.
+
+## Accomplished
+- Added portable battery/connection/rate snapshot fields and native readers.
+- Rates use actual elapsed monotonic time and rebaseline on reset/interface switch,
+  missing samples or long gaps. Existing shared background worker remains owner.
+- Expanded footer with compact labels, prioritized date/time and full tooltips.
+- Linux reader fixtures run on macOS; actual Linux execution is not yet verified.
+- Engram tools unavailable; decisions/preferences recorded here instead.
+
+## Next Steps
+- Finish automated/native checks, release build, docs and report platform limits.
+
+## Relevant Files
+- crates/platform/src/metrics/{mod,host,macos,linux}.rs — portable/native data.
+- crates/platform/Cargo.toml — reuse libc on Linux as well as macOS.
+- crates/ui/src/footer.rs — status rendering and regression tests.
+
+### Native traffic compatibility fix
+The first live check showed IFMIB_IFDATA fails with EPERM on this macOS. Replaced
+it with NET_RT_IFLIST2 routing snapshots (64-bit counters, checked message lengths,
+unaligned reads). A real subsequent sample reported valid receive/send rates.
+Battery read 80%, AC connected/not charging; connection classified as Wi-Fi.
+Added malformed/64-bit routing-message regression tests. Engram tools unavailable.
+
+### Final verification and handoff
+## Goal
+Deliver battery/power, interface traffic and connection type in the right footer.
+
+## Instructions
+Keep native macOS/Linux adapters, no new packages or external calls, compact mode.
+
+## Discoveries
+- IFMIB_IFDATA is permission-denied here; NET_RT_IFLIST2 works without elevation.
+- Battery at 80% on AC may legitimately be not charging; supply != charging state.
+- The Linux ABI fixture tests run on macOS, not on real Linux hardware.
+
+## Accomplished
+- Completed native macOS and Linux readers, UI status, fallback/ellipsis/tooltips.
+- 98 workspace tests passed, 6 opt-in ignored; both native macOS checks explicitly
+  passed with actual power/network data. fmt/check/strict Clippy/release/diff pass.
+- Resolved initial Clippy errors (owned CFString comparison and test-module order).
+- Isolated release smoke stayed alive, stopped Ctrl+C; XPC warnings, no visual claim.
+- Updated README/STATUS_BAR/VALIDATION; refreshed graph (981 nodes / 3532 edges).
+- Engram tools unavailable; complete session history persisted in this document.
+
+## Next Steps
+- Local visual acceptance: charger changes, transfers, interface switching,
+  half-screen compactness, tooltips; run cargo run --release.
+- Linux cross-build/runtime validation needs cached dependencies + installed target
+  or a Linux host. Offline check currently stops at uncached fontconfig-parser.
+- CPU/GPU/RAM/disk collectors remain macOS-only; this task added Linux power/network,
+  not unrelated system-counter implementations.
+
+## Relevant Files
+- crates/platform/src/metrics/{mod,host,macos,linux}.rs — snapshot/native collection/tests.
+- crates/platform/Cargo.toml — existing libc made shared for Linux use.
+- crates/ui/src/footer.rs — compact/full power/network status and geometry tests.
+- README.md, docs/{STATUS_BAR,VALIDATION,SESSION}.md — documentation/validation.
+
+---
+## Goal
+Add a battery-level progress line matching the footer's left-side metrics.
+
+## Instructions
+- Keep the existing footer content/layout; the line must also work in compact mode.
+
+## Discoveries
+- Battery starts the existing status text; measuring its full/compact prefix keeps
+  the progress line under battery only, without extending beneath network fields.
+
+## Accomplished
+- Added a 2px themed green progress line and faint track at the same height as
+  metric tracks. Fill uses the real battery percentage; invalid/missing percent
+  shows only track, and absent/stale battery has no line.
+- UI suite: 11 tests pass, including full/compact 0%, 76%, 100%, missing and NaN.
+- Shared Rust/egui rendering works with both existing macOS/Linux data adapters.
+- Engram tools unavailable; decision/session persisted locally.
+
+## Next Steps
+- Complete workspace checks/release; user can visually verify locally.
+
+## Relevant Files
+- crates/ui/src/footer.rs — battery track and regression test.
+
+### Final validation
+99 workspace tests passed, 6 opt-in ignored; workspace check, strict all-target
+Clippy, formatting, diff checks and release build passed. README test count and
+STATUS_BAR progress-line behavior updated. No native visual acceptance claimed;
+remaining step is local inspection with cargo run --release.
+
+---
+## Goal
+Separate the right-side footer elements with middle dots.
+
+## Instructions
+- User wants more separation using ·; preserve existing content and compact mode.
+
+## Discoveries
+- Battery-prefix measurement remains valid when status elements are joined with
+  dots; the progress line still spans only the battery text.
+
+## Accomplished
+- Added spaced middle dots between battery, connection and traffic, plus dots in
+  wider gaps before local IP and region/date/time. Existing date separators stay.
+- Updated compact/full string and separator-count regression assertions.
+- Engram tools unavailable; preference/session recorded in this file.
+
+## Next Steps
+- Complete checks and rebuild release, then local visual inspection if desired.
+
+## Relevant Files
+- crates/ui/src/footer.rs — separators, spacing and existing test updates.
+
+### Final validation
+Full workspace tests, strict all-target Clippy, release build, formatting and diff
+checks passed. No native visual acceptance claimed. Application source change is
+limited to footer.rs; launch locally with cargo run --release.
+
+---
+## Goal
+Add a sober terminal icon before the path of each pane-local terminal tab.
+
+## Instructions
+- User prefers a restrained, fast terminal with no decorative extra controls.
+- Reference screenshot shows four tabs in one pane, each with a small terminal
+  icon followed by its path. Preserve existing paths, switching and controls.
+
+## Discoveries
+- egui 0.32.3 Button accepts a custom-sized Atom and exposes its actual rectangle;
+  this reserves icon space while retaining the existing path text/click behavior.
+
+## Accomplished
+- Added a small vector terminal glyph (box, chevron and underscore) inside each
+  existing tab button, before its path. Uses active/muted theme colors and scales
+  with configured header font size; no emoji, font dependency, bitmap or package.
+- Added a four-tab geometry/text/color test at two font sizes. No pane focus
+  border, new buttons, shell/session changes or application architecture changes.
+- Engram tools unavailable; user style preference and decision persisted here.
+
+## Next Steps
+- Complete workspace checks/release; user to inspect actual native appearance.
+
+## Relevant Files
+- crates/ui/src/lib.rs — pane-header tab icon and regression test.
+
+### Final validation
+100 workspace tests passed, 6 opt-in ignored. Workspace check, strict all-target
+Clippy and release build passed. Existing real-PTY path-tab click/close and pane
+header controls/focus tests still pass. README count updated. Native appearance
+has not been manually inspected; next step is cargo run --release locally.
+
+---
+## Goal
+Replace the filled tab terminal icon with a more minimal glyph and fix padding.
+
+## Instructions
+- User wants a more sober/minimal icon and clear spacing from the header edge.
+
+## Discoveries
+- Frame-less buttons have no built-in padding. The custom icon atom must reserve
+  its own left inset; a minimum header-height button centers icon/text vertically.
+
+## Accomplished
+- Replaced the filled box with thin monochrome >_ strokes, no background/frame.
+- Reserved 8px before the icon and 6px after it; retained path labels and controls.
+- Updated four-tab tests for thin strokes, no filled icon box, edge padding,
+  vertical centering and theme colors at two header-font sizes.
+- Fixed a test compile mismatch: epaint path stroke colors use ColorMode::Solid.
+- Engram tools unavailable; preference/decision recorded here.
+
+## Next Steps
+- Complete workspace tests, Clippy and release; native visual review remains local.
+
+## Relevant Files
+- crates/ui/src/lib.rs — minimal tab glyph, padding, centering and regression test.
+
+### Final validation
+Full workspace tests, strict all-target Clippy, workspace check, release build,
+formatting and diff checks passed. Native appearance not manually inspected.
+No application source changed outside crates/ui/src/lib.rs. Next step: local
+visual inspection using cargo run --release.
+
+---
+## Goal
+Replace header +/× controls with hover-only terminal/split actions and change pane
+focus styling from a filled header to a top border. Clarify requested delimitation.
+
+## Instructions
+- User wants three hover icons: new terminal in this pane, split right, split down.
+- Remove visible + and × controls, including tab-close ×; shortcuts remain.
+- Active pane should use a top line based on foreground color, not a different
+  entire-header background. Asked asynchronously whether the requested boundary
+  is around each path tab or the entire pane; no reply yet.
+
+## Discoveries
+- Hover split commands must carry the clicked pane ID and focus it before central
+  dispatch; using only the active pane would split the wrong terminal.
+- Keep the action strip's width reserved when hidden to avoid hover layout jumps.
+
+## Accomplished
+- Added native vector hover icons and pane-targeted action routing through existing
+  central actions. Existing PTYs/split behavior reused; no new dependencies.
+- Removed +/× controls; Cmd+W, Ctrl+D and pane context menu still manage closing.
+- Unified normal header backgrounds; active top foreground line, flash accent line.
+- Updated legacy control/close tests and added real-PTY mouse split coverage.
+- Fixed a test-only borrow conflict by computing click coordinates before borrowing.
+- Engram tools unavailable; decisions/clarification context recorded locally.
+
+## Next Steps
+- Complete checks; await clarification about tab vs whole-pane border before
+  implementing that ambiguous part. Do not claim requested boundary is complete.
+
+## Relevant Files
+- crates/ui/src/lib.rs — hover controls/removal of old buttons.
+- crates/app/src/main.rs — pane-targeted dispatch and focus/flash top line.
+- crates/app/src/tests.rs — mouse action, input/session and focus-style regression tests.
+
+### Final validation / pending clarification
+101 workspace tests passed, 6 opt-in ignored. Workspace check, strict all-target
+Clippy, release, formatting and diff checks passed. Initial legacy assertions
+mistook the unchanged sidebar + for removed header controls; scoped them to pane
+headers and reran successfully. No native manual visual acceptance claimed.
+README count and PANE_TABS documentation updated.
+
+Implemented hover actions/removal of old header buttons and active top-line style.
+The extra requested delimiting border is deliberately NOT implemented yet: awaiting
+user clarification (each icon/path tab vs entire panel). Do not claim all aspects
+of this UI request are finished. Launch current changes with cargo run --release.
+
+---
+## Goal
+Unify header tab icons with the hover new-terminal icon and delimit each terminal
+within a pane's header.
+
+## Instructions
+- User clarified the pending border request: distinguish the separate terminals
+  sharing one pane's header. Border each icon/path tab, not the full terminal body.
+- Use the same terminal icon as the hover action; keep everything else unchanged.
+
+## Discoveries
+- A frame-less tab has no trailing padding; reserving 8px after the label prevents
+  its new border from touching the path text. Existing left padding is retained.
+- Icon counters in hover tests must be scoped to the action strip now that tabs
+  intentionally use the same outlined terminal-box glyph.
+
+## Accomplished
+- Changed tab icons to the hover action's outlined box + chevron/underscore geometry.
+- Added thin theme-divider borders around individual tabs, with spacing and inner
+  padding; width follows icon/path content rather than occupying the header row.
+- Updated four-tab tests for distinct boundaries, no overlap, icon/text padding,
+  matching glyph geometry and transparent icon fills at two font sizes.
+- UI and app suites passed. A test initially referenced an unavailable Color32
+  helper; replaced with explicit TRANSPARENT comparison and reran successfully.
+- Engram tools unavailable; clarified preference/decision persisted here.
+
+## Next Steps
+- Complete workspace validation/release; inspect native appearance locally.
+- Previous pending border clarification is resolved and implemented.
+
+## Relevant Files
+- crates/ui/src/lib.rs — bounded tab headers and matching icons, regression tests.
+- crates/app/src/tests.rs — scope hover-icon assertions to the actual action strip.
+
+### Final validation
+101 workspace tests passed, 6 opt-in ignored. Workspace check, strict all-target
+Clippy, release, formatting and diff checks passed. Native visual acceptance is
+not claimed; user can inspect with cargo run --release. PANE_TABS documentation
+updated. No remaining implementation work for the clarified tab-border request.
+
+---
+## Goal
+Cap path-tab widths with ellipsis and restrict the focus line to the selected tab.
+
+## Instructions
+- Keep complete paths in existing tooltips; avoid very wide terminal headers.
+- Highlight only the selected icon/path tab, not the entire pane/header row.
+
+## Discoveries
+- egui AtomExt::atom_max_width applies native single-row ellipsis without changing
+  stored path data. The actual internal gap is icon_spacing, not item_spacing;
+  subtract both atom gaps and existing padding to enforce the whole-tab 240px cap.
+- The UI has the selected button rectangle; pass an optional focus/flash color
+  through PaneHeaderStyle rather than reproducing tab geometry in the app.
+
+## Accomplished
+- Added a 240 logical-pixel maximum per tab, shrinking further for narrower panes;
+  full paths and tooltip behavior retained, no new configuration/dependency.
+- Moved the foreground/accent selection line from the app's full-width header to
+  the selected tab only. Inactive panes receive no selection line; flash retained.
+- Added long Unicode path tests at two widths/fonts and switching active tabs.
+- Corrected initial test failure caused by using the wrong egui atom-gap spacing.
+- Engram tools unavailable; preference/decision recorded here.
+
+## Next Steps
+- Complete all tests, Clippy and release; local visual review remains needed.
+
+## Relevant Files
+- crates/ui/src/lib.rs — text width cap, tab-local selection line/style and tests.
+- crates/app/src/main.rs — pass selection color, remove full-row selection line.
+- crates/app/src/tests.rs — tab-local focus-line regression assertions.
+
+### Final validation
+102 workspace tests passed, 6 opt-in ignored. Workspace check, strict all-target
+Clippy, release build, formatting and diff checks passed. README count and pane-tab
+documentation updated. Long-path tests validate Unicode ellipsis, bounded widths,
+unchanged underlying paths and tab-local selection while switching at two fonts
+and window widths. Existing independent-PTY hover/split/close tests still pass.
+No native visual/manual acceptance claimed; launch locally with cargo run --release.
+
+---
+## Goal
+Suggest short, task-based git commits for the current uncommitted changes.
+
+## Instructions
+- User requested git add/git commit commands, not actual staging or committing.
+
+## Discoveries
+- Current changes span zsh/fonts, graphical/native settings, metrics footer and
+  pane-header styling, with multiple tasks interleaved in the same tracked files.
+- Whole-file staging of shared Rust files would sweep unrelated features into
+  the first commit; genuine feature separation requires interactive hunk staging.
+
+## Accomplished
+- Inspected git status, diff summary, dependency changes and recent commit style.
+- Prepared task-based command groups with git add -p for shared files and explicit
+  additions for new assets/modules/docs. No git add or git commit executed.
+- Engram tools unavailable; preference for short task-based commits recorded here.
+
+## Next Steps
+- User stages appropriate hunks (s/e when combined), reviews cached diffs and
+  commits groups in order. Only final tree was tested, not intermediate indexes.
+
+## Relevant Files
+- Shared: crates/app/src/{main,tests}.rs, crates/ui/src/lib.rs,
+  crates/config/src/lib.rs, crates/platform/src/lib.rs, crates/renderer/src/lib.rs.
+- New assets/modules and documentation listed by git status.
