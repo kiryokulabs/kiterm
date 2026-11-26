@@ -89,3 +89,19 @@ fn interactive_top_can_be_interrupted() {
     s.write(b"printf 'TOP_%s\\n' RETURNED\r").unwrap();
     until(&mut s, |s| text(s).contains("TOP_RETURNED"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the user's Oh My Zsh and Powerlevel10k configuration"]
+fn existing_oh_my_zsh_and_powerlevel10k_load_in_a_real_pty() {
+    let mut s = shell();
+    s.resize(160, 40).unwrap();
+    s.write(b"printf '\\nKITERM_P10K_%s_OMZ_%s\\n' ${+functions[p10k]} ${+functions[omz]}\r")
+        .unwrap();
+    until(&mut s, |s| text(s).contains("KITERM_P10K_1_OMZ_1"));
+    s.write("printf '\\nNERD_%s_END\\n' '\u{f179}\u{f115}\u{e0a0}'\r".as_bytes())
+        .unwrap();
+    until(&mut s, |s| {
+        text(s).contains("NERD_\u{f179}\u{f115}\u{e0a0}_END")
+    });
+}

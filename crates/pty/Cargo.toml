@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+kiterm-platform = { path = "../platform" }
 portable-pty.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

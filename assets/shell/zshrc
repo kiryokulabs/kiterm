@@ -1,0 +1,40 @@
+# Kiterm-only additions. Your normal .zshrc has already been loaded once.
+# Do not source it again here. Existing Oh My Zsh/plugins/prompt are preserved.
+# Install the optional portable stack with scripts/setup-shell.sh from the repo.
+if (( ! ${+functions[omz]} )); then
+  for _kiterm_omz in "${ZSH:-$HOME/.oh-my-zsh}" "$KITERM_CONFIG_DIR/shell/oh-my-zsh"; do
+    if [[ -r $_kiterm_omz/oh-my-zsh.sh ]]; then
+      export ZSH=$_kiterm_omz
+      ZSH_THEME=''
+      plugins=(git)
+      zstyle ':omz:update' mode disabled
+      source "$ZSH/oh-my-zsh.sh"
+      break
+    fi
+  done
+  unset _kiterm_omz
+fi
+
+if (( ! ${+functions[p10k]} )); then
+  for _kiterm_theme in \
+    "$KITERM_CONFIG_DIR/shell/powerlevel10k/powerlevel10k.zsh-theme" \
+    "${ZSH_CUSTOM:-${ZSH:-$HOME/.oh-my-zsh}/custom}/themes/powerlevel10k/powerlevel10k.zsh-theme" \
+    /opt/homebrew/opt/powerlevel10k/share/powerlevel10k/powerlevel10k.zsh-theme \
+    /usr/local/opt/powerlevel10k/share/powerlevel10k/powerlevel10k.zsh-theme; do
+    if [[ -r $_kiterm_theme ]]; then
+      source "$_kiterm_theme"
+      break
+    fi
+  done
+  unset _kiterm_theme
+  if (( ${+functions[p10k]} )); then
+    if [[ -r $HOME/.p10k.zsh ]]; then
+      source "$HOME/.p10k.zsh"
+    else
+      source "$KITERM_CONFIG_DIR/p10k.zsh"
+    fi
+  fi
+fi
+
+# To override an existing personal Powerlevel10k preset in Kiterm only, uncomment:
+# (( ! ${+functions[p10k]} )) || source "$KITERM_CONFIG_DIR/p10k.zsh"

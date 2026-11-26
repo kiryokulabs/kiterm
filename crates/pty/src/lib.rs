@@ -33,6 +33,23 @@ impl Pty {
             .context("Open PTY")?;
         let mut command = CommandBuilder::new(shell);
         command.arg("-l");
+        if Path::new(shell)
+            .file_name()
+            .is_some_and(|name| name == "zsh")
+        {
+            command.arg("-i");
+            let config = kiterm_platform::config_dir();
+            let startup = config.join("zsh");
+            if startup.join(".zshenv").is_file() {
+                command.env(
+                    "KITERM_USER_ZDOTDIR",
+                    std::env::var_os("ZDOTDIR")
+                        .unwrap_or_else(|| kiterm_platform::home().into_os_string()),
+                );
+                command.env("ZDOTDIR", startup);
+                command.env("KITERM_CONFIG_DIR", config);
+            }
+        }
         command.cwd(directory);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
