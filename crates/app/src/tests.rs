@@ -16,7 +16,9 @@ fn fixture() -> (App, egui::Context, PathBuf) {
     let mut manager = WorkspaceManager::default();
     manager.create("A".into(), dir.clone());
     let mut app = App::new(manager, preferences, dir.join("state.json")).unwrap();
+    app.config_path = dir.join("config.toml");
     let ctx = egui::Context::default();
+    app.apply_appearance(&ctx);
     app.reconcile(&ctx);
     frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
     (app, ctx, dir)
@@ -143,8 +145,12 @@ fn configuration_reload_propagates_across_windows_without_restarting_ptys() {
     child.reconcile(&ctx);
     let pane = child.active_terminal().unwrap();
     let child_pid = child.sessions[&pane].process_id();
-    child.preferences.font_size = 18.0;
-    child.preferences.sidebar_visible = false;
+    let mut shared = child.preferences.clone();
+    shared.font_size = 18.0;
+    shared.sidebar_visible = false;
+    shared.theme = Theme::Kanagawa;
+    shared.background_opacity = 0.75;
+    child.accept_configuration(shared, &ctx).unwrap();
     child.configuration_reloaded = true;
     root.windows
         .push((egui::ViewportId::from_hash_of("child"), child));
@@ -154,6 +160,22 @@ fn configuration_reload_propagates_across_windows_without_restarting_ptys() {
     assert_eq!(root.windows[0].1.preferences.font_size, 18.0);
     assert_eq!(root.sessions[&original].process_id(), pid);
     assert_eq!(root.windows[0].1.sessions[&pane].process_id(), child_pid);
+    assert_eq!(root.preferences.background_opacity, 0.75);
+    assert_eq!(root.windows[0].1.preferences.background_opacity, 0.75);
+    assert_eq!(root.appearance, Theme::Kanagawa.colors(true));
+    assert_eq!(root.windows[0].1.appearance, root.appearance);
+    for session in root
+        .sessions
+        .values()
+        .chain(root.windows[0].1.sessions.values())
+    {
+        assert!(session
+            .snapshot()
+            .unwrap()
+            .cells
+            .iter()
+            .all(|c| c.background == root.appearance.background.0));
+    }
     drop(root);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -502,7 +524,7 @@ fn click(app: &mut App, ctx: &egui::Context, pos: egui::Pos2) {
     frame(app, ctx, Vec::new(), Modifiers::NONE);
 }
 #[test]
-fn pane_header_plus_is_local_and_focus_has_no_outline_or_global_tab_bar() {
+fn pane_header_hover_controls_are_local_and_focus_is_a_top_line() {
     let (mut app, ctx, dir) = fixture();
     let first_pane = app.active_pane().unwrap();
     key(&mut app, &ctx, Key::D, cmd());
@@ -566,17 +588,16 @@ fn pane_header_plus_is_local_and_focus_has_no_outline_or_global_tab_bar() {
             .unwrap()
             .1,
     );
-    let plus = painted_text(&output)
-        .into_iter()
-        .find(|(text, rect)| {
-            text == "+"
-                && rect.left() >= second_rect.left()
-                && rect.top() < second_rect.top() + kiterm_ui::PANE_HEADER_HEIGHT
-        })
-        .unwrap()
-        .1
-        .center();
-    click(&mut app, &ctx, plus);
+    assert!(!painted_text(&output)
+        .iter()
+        .any(|(text, rect)| (text == "+" || text == "×")
+            && rect.left() >= second_rect.left()
+            && rect.top() < second_rect.top() + app.preferences.header_height()));
+    let new_terminal = egui::pos2(
+        second_rect.right() - 60.0,
+        second_rect.top() + app.preferences.header_height() / 2.0,
+    );
+    click(&mut app, &ctx, new_terminal);
     assert_eq!(app.active_pane(), Some(second_pane));
     assert_eq!(
         app.manager
@@ -605,9 +626,128 @@ fn pane_header_plus_is_local_and_focus_has_no_outline_or_global_tab_bar() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn hover_split_icons_target_their_pane_and_keep_independent_sessions() {
+    let (mut app, ctx, dir) = fixture();
+    let first = app.active_pane().unwrap();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    key(&mut app, &ctx, Key::D, cmd());
+    let second = app.active_pane().unwrap();
+    let second_terminal = app.active_terminal().unwrap();
+    let second_pid = app.sessions[&second_terminal].process_id();
+    let second_rect = ui_rect(
+        app.geometry()
+            .panes
+            .iter()
+            .find(|(id, _)| *id == second)
+            .unwrap()
+            .1,
+    );
+    // Move away from header: action icons must not be painted.
+    let out = frame(
+        &mut app,
+        &ctx,
+        vec![Event::PointerMoved(second_rect.center())],
+        Modifiers::NONE,
+    );
+    let header_height = app.preferences.header_height();
+    let control_icons = |out: &egui::FullOutput| {
+        out.shapes.iter().filter(|s| matches!(&s.shape,
+        egui::epaint::Shape::Rect(r) if r.rect.width()==12.0 && r.rect.height()==10.0 && r.stroke.width==1.0
+            && r.rect.left()>=second_rect.right()-72.0 && r.rect.right()<=second_rect.right()
+            && r.rect.top()>=second_rect.top() && r.rect.bottom()<=second_rect.top()+header_height
+    )).count()
+    };
+    assert_eq!(control_icons(&out), 0);
+    let pos = egui::pos2(
+        second_rect.right() - 36.0,
+        second_rect.top() + app.preferences.header_height() / 2.0,
+    );
+    let out = frame(
+        &mut app,
+        &ctx,
+        vec![Event::PointerMoved(pos)],
+        Modifiers::NONE,
+    );
+    assert_eq!(control_icons(&out), 3);
+    app.focus_pane(first); // Hover action must use second, not current keyboard focus.
+    click(&mut app, &ctx, pos);
+    let right = app.active_pane().unwrap();
+    assert_ne!(right, second);
+    assert_eq!(app.sessions.len(), 3);
+    let geometry = app.geometry();
+    let a = geometry
+        .panes
+        .iter()
+        .find(|(id, _)| *id == second)
+        .unwrap()
+        .1;
+    let b = geometry
+        .panes
+        .iter()
+        .find(|(id, _)| *id == right)
+        .unwrap()
+        .1;
+    assert!(b.x > a.x && (b.y - a.y).abs() < 0.1);
+    let first_rect = ui_rect(
+        geometry
+            .panes
+            .iter()
+            .find(|(id, _)| *id == first)
+            .unwrap()
+            .1,
+    );
+    let pos = egui::pos2(
+        first_rect.right() - 12.0,
+        first_rect.top() + app.preferences.header_height() / 2.0,
+    );
+    click(&mut app, &ctx, pos);
+    let down = app.active_pane().unwrap();
+    let geometry = app.geometry();
+    let a = geometry
+        .panes
+        .iter()
+        .find(|(id, _)| *id == first)
+        .unwrap()
+        .1;
+    let b = geometry.panes.iter().find(|(id, _)| *id == down).unwrap().1;
+    assert!(b.y > a.y && (b.x - a.x).abs() < 0.1);
+    assert_eq!(app.sessions.len(), 4);
+    let pids: std::collections::HashSet<_> = app
+        .sessions
+        .values()
+        .filter_map(|s| s.process_id())
+        .collect();
+    assert_eq!(pids.len(), 4);
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    assert_eq!(app.sessions[&second_terminal].process_id(), second_pid);
+    let out = frame(
+        &mut app,
+        &ctx,
+        vec![Event::PointerMoved(egui::pos2(0.0, 799.0))],
+        Modifiers::NONE,
+    );
+    let active_rect = ui_rect(geometry.panes.iter().find(|(id, _)| *id == down).unwrap().1);
+    assert!(out.shapes.iter().any(|s| match &s.shape {
+        egui::epaint::Shape::LineSegment { points, stroke } =>
+            stroke.width == 2.0
+                && stroke.color == ui_color(app.appearance.foreground)
+                && (points[0].y - active_rect.top() - 1.0).abs() < 0.1
+                && points[0].x >= active_rect.left()
+                && points[1].x <= active_rect.left() + 240.0 + 0.1
+                && points[1].x < active_rect.right() - 72.0,
+        _ => false,
+    }));
+    assert!(!out.shapes.iter().any(|s| matches!(&s.shape,
+        egui::epaint::Shape::Rect(r) if r.fill==ui_color(app.appearance.active_header))));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(target_os = "macos")]
 #[test]
-fn path_tabs_are_clickable_and_closing_one_leaves_its_pane_running() {
+fn path_tabs_are_clickable_and_keyboard_close_leaves_its_pane_running() {
     let (mut app, ctx, dir) = fixture();
     let pane = app.active_pane().unwrap();
     let first = app.active_terminal().unwrap();
@@ -643,18 +783,13 @@ fn path_tabs_are_clickable_and_closing_one_leaves_its_pane_running() {
     let output = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
     let labels = painted_text(&output);
     let second_label = labels.iter().find(|(text, _)| text == "/").unwrap().1;
-    let close = labels
+    assert!(!labels
         .iter()
-        .filter(|(text, rect)| {
-            text == "×"
-                && rect.left() > second_label.right()
-                && rect.top() < kiterm_ui::PANE_HEADER_HEIGHT
-        })
-        .min_by(|a, b| a.1.left().total_cmp(&b.1.left()))
-        .unwrap()
-        .1
-        .center();
-    click(&mut app, &ctx, close);
+        .any(|(text, rect)| (text == "×" || text == "+")
+            && rect.left() >= app.content_bounds.x
+            && rect.top() < app.preferences.header_height()));
+    click(&mut app, &ctx, second_label.center());
+    key(&mut app, &ctx, Key::W, cmd());
     assert!(!app.sessions.contains_key(&second));
     assert_eq!(app.active_pane(), Some(pane));
     assert_eq!(app.active_terminal(), Some(first));
@@ -1060,6 +1195,559 @@ fn reopen_last_workspace_restores_all_panes_tabs_and_metadata() {
     assert!(app.pending_workspace_close.is_none());
     assert!(app.closed_items.is_empty());
     app.manager.validate().unwrap();
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn native_menu_opens_existing_settings_without_restarting_sessions() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    app.native_menu_action(kiterm_platform::SettingsMenuAction::OpenSettings, &ctx);
+    assert!(app
+        .settings
+        .as_ref()
+        .is_some_and(|text| !text.draft.font_family.is_empty()));
+    assert_eq!(app.sessions.len(), 1);
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn native_menu_opens_settings_in_the_focused_application_window() {
+    let (mut root, ctx, dir) = fixture();
+    let mut manager = WorkspaceManager::default();
+    manager.create("Other window".into(), dir.clone());
+    let mut child = App::new(manager, root.preferences.clone(), dir.join("child.json")).unwrap();
+    child.reconcile(&ctx);
+    let terminal = child.active_terminal().unwrap();
+    let pid = child.sessions[&terminal].process_id();
+    let id = egui::ViewportId::from_hash_of("native-menu-window");
+    root.windows.push((id, child));
+    let mut raw = egui::RawInput::default();
+    raw.viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .focused = Some(false);
+    raw.viewports.insert(
+        id,
+        egui::ViewportInfo {
+            focused: Some(true),
+            ..Default::default()
+        },
+    );
+    let _ = ctx.run(raw, |ctx| {
+        root.native_menu_action(kiterm_platform::SettingsMenuAction::OpenSettings, ctx)
+    });
+    assert!(root.settings.is_none());
+    assert!(root.windows[0].1.settings.is_some());
+    assert_eq!(root.windows[0].1.sessions[&terminal].process_id(), pid);
+    // OS menu tracking can temporarily omit viewport focus; retain the last target.
+    root.windows[0].1.settings = None;
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        root.native_menu_action(kiterm_platform::SettingsMenuAction::OpenSettings, ctx);
+    });
+    assert!(root.settings.is_none());
+    assert!(root.windows[0].1.settings.is_some());
+    drop(root);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn native_menu_does_not_open_settings_in_a_closed_hidden_root_window() {
+    let (mut root, ctx, dir) = fixture();
+    let mut manager = WorkspaceManager::default();
+    manager.create("Visible window".into(), dir.clone());
+    let child = App::new(manager, root.preferences.clone(), dir.join("child.json")).unwrap();
+    root.windows
+        .push((egui::ViewportId::from_hash_of("visible-window"), child));
+    root.root_hidden = true;
+    root.native_menu_action(kiterm_platform::SettingsMenuAction::OpenSettings, &ctx);
+    assert!(root.settings.is_none());
+    assert!(root.windows[0].1.settings.is_some());
+    drop(root);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn click_label(app: &mut App, ctx: &egui::Context, label: &str) {
+    frame(app, ctx, Vec::new(), Modifiers::NONE);
+    let output = frame(app, ctx, Vec::new(), Modifiers::NONE);
+    let labels = painted_text(&output);
+    let pos = labels
+        .iter()
+        .rev()
+        .find(|(text, _)| text == label)
+        .unwrap_or_else(|| {
+            panic!(
+                "Missing label {label:?}; labels: {:?}",
+                labels.iter().map(|(t, _)| t).collect::<Vec<_>>()
+            )
+        })
+        .1
+        .center();
+    click(app, ctx, pos);
+}
+
+#[test]
+fn graphical_settings_have_sections_theme_picker_and_cancel_without_mutations() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    let original = app.preferences.clone();
+    key(&mut app, &ctx, Key::Comma, cmd());
+    click_label(&mut app, &ctx, "Kiterm Dark");
+    click_label(&mut app, &ctx, "Kanagawa");
+    assert_eq!(app.settings.as_ref().unwrap().draft.theme, Theme::Kanagawa);
+    app.action(Action::OpenSettings, &ctx);
+    assert_eq!(
+        app.settings.as_ref().unwrap().draft.theme,
+        Theme::Kanagawa,
+        "Reopening Settings must preserve its unsaved draft"
+    );
+    assert_eq!(app.preferences, original);
+    click_label(&mut app, &ctx, "Fonts");
+    click_label(&mut app, &ctx, "IosevkaTerm NF");
+    click_label(&mut app, &ctx, "Search installed fonts");
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("Hack Nerd Font Mono".into())],
+        Modifiers::NONE,
+    );
+    click_label(&mut app, &ctx, "Hack Nerd Font Mono");
+    assert_eq!(
+        app.settings.as_ref().unwrap().draft.font_family,
+        "Hack Nerd Font Mono"
+    );
+    for section in [
+        "Fonts",
+        "Interface",
+        "Behavior",
+        "Shortcuts",
+        "Advanced TOML",
+        "Appearance",
+    ] {
+        click_label(&mut app, &ctx, section);
+        assert!(app.settings.is_some());
+    }
+    click_label(&mut app, &ctx, "Cancel");
+    assert!(app.settings.is_none());
+    assert_eq!(app.preferences, original);
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    assert!(!app.config_path.exists());
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn graphical_save_applies_and_persists_colors_metrics_behavior_and_shortcuts_without_restarting_shells(
+) {
+    let (mut app, ctx, dir) = fixture();
+    key(&mut app, &ctx, Key::D, cmd());
+    key(&mut app, &ctx, Key::T, cmd());
+    let original_workspace = app.manager.active_workspace.unwrap();
+    app.manager.create("Inactive".into(), dir.clone());
+    app.reconcile(&ctx);
+    app.manager.select(original_workspace);
+    let pids: Vec<_> = app
+        .sessions
+        .iter()
+        .map(|(id, s)| (*id, s.process_id()))
+        .collect();
+    app.action(Action::OpenSettings, &ctx);
+    {
+        let draft = &mut app.settings.as_mut().unwrap().draft;
+        draft.theme = Theme::Catppuccin;
+        draft.font_size = 16.0;
+        draft.line_spacing = 3.0;
+        draft.character_spacing = 1.0;
+        draft.sidebar_width = 280.0;
+        draft.header_font_size = 14.0;
+        draft.density = kiterm_config::Density::Comfortable;
+        draft.terminal_padding = 12.0;
+        draft.divider_width = 10.0;
+        draft.full_paths = true;
+        draft.cursor_shape = kiterm_config::CursorShape::Beam;
+        draft.scrollback_lines = 50;
+        draft.scroll_speed = 2.0;
+        draft.pane_resize_step = 40.0;
+        draft.keybindings.retain(|b| b.action != Action::NewTab);
+        draft.keybindings.push(kiterm_keybindings::Binding {
+            shortcut: "Cmd+Y".into(),
+            action: Action::NewTab,
+        });
+    }
+    // Use the same real button/action path as the user; fixtures isolate the file.
+    click_label(&mut app, &ctx, "Save and apply");
+    assert!(
+        app.settings.as_ref().unwrap().error.is_none(),
+        "{:?}",
+        app.settings.as_ref().unwrap().error
+    );
+    assert_eq!(app.preferences.theme, Theme::Catppuccin);
+    assert_eq!(app.preferences.line_spacing, 3.0);
+    assert_eq!(app.appearance, Theme::Catppuccin.colors(true));
+    let restored = Config::load(&app.config_path).unwrap().unwrap();
+    assert_eq!(restored, app.preferences);
+    for (id, pid) in &pids {
+        assert_eq!(app.sessions[id].process_id(), *pid);
+        let snapshot = app.sessions[id].snapshot().unwrap();
+        assert_eq!(snapshot.cursor_shape, kiterm_terminal::CursorStyle::Beam);
+        assert!(snapshot
+            .cells
+            .iter()
+            .all(|c| c.background == app.appearance.background.0));
+    }
+    click_label(&mut app, &ctx, "Cancel");
+    key(&mut app, &ctx, Key::Y, cmd());
+    assert_eq!(app.sessions.len(), pids.len() + 1);
+    for (id, pid) in pids {
+        assert_eq!(app.sessions[&id].process_id(), pid);
+    }
+    let pane = app.active_pane().unwrap();
+    let before = app
+        .geometry()
+        .panes
+        .iter()
+        .find(|(id, _)| *id == pane)
+        .unwrap()
+        .1
+        .width;
+    app.action(Action::ResizePaneLeft, &ctx);
+    let after = app
+        .geometry()
+        .panes
+        .iter()
+        .find(|(id, _)| *id == pane)
+        .unwrap()
+        .1
+        .width;
+    assert!((after - before - 40.0).abs() < 1.0);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn invalid_settings_or_custom_theme_leave_configuration_and_sessions_unchanged() {
+    let (mut app, ctx, dir) = fixture();
+    app.preferences.save(&app.config_path).unwrap();
+    let before = std::fs::read_to_string(&app.config_path).unwrap();
+    let original = app.preferences.clone();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    let mut invalid = original.clone();
+    invalid.keybindings.push(invalid.keybindings[0].clone());
+    assert!(app
+        .save_configuration(invalid, &app.config_path.clone(), &ctx)
+        .is_err());
+    invalid = original.clone();
+    invalid.theme = Theme::Custom;
+    invalid.custom_theme = "missing.toml".into();
+    assert!(app
+        .save_configuration(invalid, &app.config_path.clone(), &ctx)
+        .is_err());
+    assert_eq!(std::fs::read_to_string(&app.config_path).unwrap(), before);
+    assert_eq!(app.preferences, original);
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn system_appearance_changes_update_palette_without_restarting_sessions() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    let mut config = app.preferences.clone();
+    config.theme = Theme::System;
+    app.accept_configuration(config, &ctx).unwrap();
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let _ = ctx.run(
+            egui::RawInput {
+                system_theme: Some(theme),
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+        assert_eq!(
+            app.appearance,
+            Theme::System.colors(theme == egui::Theme::Dark)
+        );
+        assert_eq!(app.sessions[&terminal].process_id(), pid);
+        assert!(app.sessions[&terminal]
+            .snapshot()
+            .unwrap()
+            .cells
+            .iter()
+            .all(|c| c.background == app.appearance.background.0));
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn custom_theme_files_apply_and_workspace_confirmation_can_be_configured() {
+    let (mut app, ctx, dir) = fixture();
+    std::fs::create_dir_all(dir.join("themes")).unwrap();
+    let mut colors = Theme::Light.colors(false);
+    colors.background = kiterm_config::Color([9, 10, 11]);
+    std::fs::write(
+        dir.join("themes/custom.toml"),
+        toml::to_string_pretty(&colors).unwrap(),
+    )
+    .unwrap();
+    let mut config = app.preferences.clone();
+    config.theme = Theme::Custom;
+    config.custom_theme = "custom.toml".into();
+    app.accept_configuration(config, &ctx).unwrap();
+    assert_eq!(app.appearance, colors);
+    app.preferences.confirm_workspace_close = false;
+    app.action(Action::CloseWorkspace, &ctx);
+    assert!(app.pending_workspace_close.is_none());
+    assert!(app.manager.workspaces.is_empty());
+    assert!(app.sessions.is_empty());
+    assert_eq!(app.closed_items.len(), 1);
+    reopen(&mut app, &ctx);
+    assert_eq!(app.manager.workspaces.len(), 1);
+    assert!(app.sessions.values().all(|s| s
+        .snapshot()
+        .unwrap()
+        .cells
+        .iter()
+        .all(|c| c.background == [9, 10, 11])));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shortcut_conflicts_disable_graphical_save_and_missing_themes_do_not_block_settings() {
+    let (mut app, ctx, dir) = fixture();
+    app.preferences.theme = Theme::Custom;
+    app.preferences.custom_theme = "deleted.toml".into();
+    app.action(Action::OpenSettings, &ctx);
+    assert!(
+        app.settings.is_some(),
+        "Settings must stay accessible even if a selected theme was deleted"
+    );
+    let draft = &mut app.settings.as_mut().unwrap().draft;
+    draft.theme = Theme::Dark;
+    draft.keybindings.push(draft.keybindings[0].clone());
+    click_label(&mut app, &ctx, "Save and apply");
+    assert!(!app.config_path.exists());
+    assert_eq!(
+        app.preferences.theme,
+        Theme::Custom,
+        "Disabled save must not mutate the active configuration"
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn large_fonts_keep_settings_save_visible_and_pane_geometry_usable() {
+    let (mut app, ctx, dir) = fixture();
+    let mut config = app.preferences.clone();
+    config.font_size = 48.0;
+    config.ui_font_size = 28.0;
+    config.header_font_size = 28.0;
+    config.line_spacing = 24.0;
+    config.terminal_padding = 40.0;
+    config.density = kiterm_config::Density::Comfortable;
+    app.accept_configuration(config, &ctx).unwrap();
+    assert!(app.minimum_pane()[1] >= app.preferences.header_height() + 120.0);
+    app.action(Action::OpenSettings, &ctx);
+    frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    let output = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    let labels = painted_text(&output);
+    let save = labels
+        .iter()
+        .find(|(text, _)| text == "Save and apply")
+        .expect("Large-font settings must retain its Save button")
+        .1;
+    assert!(
+        save.center().y < 800.0,
+        "Save is outside the viewport: {save:?}"
+    );
+    assert!(save.center().x < 1200.0);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cursor_blink_changes_visibility_and_schedules_idle_repaints() {
+    let (mut app, ctx, dir) = fixture();
+    app.preferences.cursor_blink = true;
+    fn contains_cursor(shape: &egui::epaint::Shape, color: Color32) -> bool {
+        match shape {
+            egui::epaint::Shape::Rect(rect) => rect.fill == color,
+            egui::epaint::Shape::Vec(shapes) => shapes.iter().any(|s| contains_cursor(s, color)),
+            _ => false,
+        }
+    }
+    for (time, visible) in [(0.1, true), (0.6, false), (1.1, true)] {
+        let output = ctx.run(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .any(|s| contains_cursor(&s.shape, ui_color(app.appearance.cursor))),
+            visible
+        );
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                <= Duration::from_millis(250)
+        );
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn terminal_opacity_is_one_composited_layer_and_keeps_text_and_headers_opaque() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    let mut config = app.preferences.clone();
+    config.background_opacity = 0.65;
+    app.accept_configuration(config, &ctx).unwrap();
+    let output = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    fn fills(shape: &egui::epaint::Shape, out: &mut Vec<Color32>) {
+        match shape {
+            egui::epaint::Shape::Rect(r) => out.push(r.fill),
+            egui::epaint::Shape::Vec(shapes) => {
+                for s in shapes {
+                    fills(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut colors = Vec::new();
+    for shape in output.shapes {
+        fills(&shape.shape, &mut colors);
+    }
+    let alpha = kiterm_renderer::background_color(app.appearance.background.0, 0.65);
+    assert_eq!(
+        colors.iter().filter(|c| **c == alpha).count(),
+        1,
+        "Default background must be composited exactly once"
+    );
+    assert!(
+        !colors.contains(&ui_color(app.appearance.background)),
+        "Opaque underlays would hide the desktop"
+    );
+    assert!(colors.contains(&ui_color(app.appearance.header)));
+    assert_eq!(
+        <App as eframe::App>::clear_color(&app, &ctx.style().visuals),
+        [0.0; 4]
+    );
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn graphical_opacity_is_staged_then_saved_and_reloaded_without_restarting_ptys() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    app.action(Action::OpenSettings, &ctx);
+    frame(&mut app, &ctx, Vec::new(), Modifiers::NONE); // Size the settings window.
+    let output = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    assert!(painted_text(&output)
+        .iter()
+        .any(|(text, _)| text == "Terminal background opacity"));
+    app.settings.as_mut().unwrap().draft.background_opacity = 0.7;
+    assert_eq!(app.preferences.background_opacity, 1.0);
+    click_label(&mut app, &ctx, "Cancel");
+    assert_eq!(app.preferences.background_opacity, 1.0);
+    assert!(!app.config_path.exists());
+    app.action(Action::OpenSettings, &ctx);
+    app.settings.as_mut().unwrap().draft.background_opacity = 0.7;
+    click_label(&mut app, &ctx, "Save and apply");
+    assert!(app.settings.as_ref().unwrap().error.is_none());
+    assert!((app.preferences.background_opacity - 0.7).abs() < 0.001);
+    let config = Config::load(&app.config_path).unwrap().unwrap();
+    assert!((config.background_opacity - 0.7).abs() < 0.001);
+    app.preferences.background_opacity = 1.0;
+    app.reload_configuration(&ctx).unwrap();
+    assert!((app.preferences.background_opacity - 0.7).abs() < 0.001);
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn metrics_footer_reserves_only_its_height_and_preserves_live_terminal_sessions() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    assert!(
+        app.metrics_monitor.is_none(),
+        "Test fixtures/child App constructors must not create sampling workers"
+    );
+    app.metric_history = vec![kiterm_platform::metrics::SystemSample {
+        cpu_percent: Some(25.0),
+        gpu_percent: Some(50.0),
+        ..Default::default()
+    }];
+    let before = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let output = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    let after = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let labels = painted_text(&output);
+    for name in ["CPU", "GPU", "RAM", "DISK", "25%", "50%"] {
+        assert!(labels.iter().any(|(text, _)| text == name));
+    }
+    assert!(labels
+        .iter()
+        .any(|(text, _)| text.ends_with(&before.replace(' ', " · "))
+            || text.ends_with(&after.replace(' ', " · "))));
+    assert_eq!(app.content_bounds.height, 800.0 - kiterm_ui::FOOTER_HEIGHT);
+    assert_eq!(
+        app.content_bounds.y, 0.0,
+        "Footer must not reintroduce a global terminal top bar"
+    );
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"printf 'FOOTER_%s\\n' ALIVE\r")
+        .unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("FOOTER_ALIVE")
+    });
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn footer_local_clock_updates_even_without_workspaces_or_running_shells() {
+    let (mut app, ctx, dir) = fixture();
+    app.sessions.clear();
+    app.manager.workspaces.clear();
+    app.manager.active_workspace = None;
+    let out = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    let labels = painted_text(&out);
+    assert!(labels.iter().any(|(text, _)| text == "CPU"));
+    assert!(labels
+        .iter()
+        .any(|(text, _)| text.starts_with("— · ") && text.contains(" · ") && text.contains(':')));
+    assert!(out.viewport_output[&egui::ViewportId::ROOT].repaint_delay <= Duration::from_secs(1));
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }

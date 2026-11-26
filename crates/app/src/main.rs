@@ -1,12 +1,14 @@
 mod input;
+mod settings;
 use anyhow::{Context, Result};
 use egui::{Color32, Event, Rect, Vec2};
-use kiterm_config::{Config, Theme};
+use kiterm_config::{Config, Theme, ThemeColors};
 use kiterm_keybindings::{Action, Dispatcher};
 use kiterm_layout::{Direction, Geometry, Navigation, Rect as LayoutRect};
 use kiterm_persistence::State;
 use kiterm_terminal::{Mode, Session};
 use kiterm_workspace::{Workspace, WorkspaceManager};
+use settings::Settings;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -30,24 +32,26 @@ fn run() -> Result<()> {
     let state_path = kiterm_platform::data_dir().join("state.json");
     // Never overwrite malformed or future-version state with defaults.
     let restored = kiterm_persistence::load(&state_path)?;
-    let config = kiterm_config::Config::load(&kiterm_platform::config_dir().join("config.toml"))?;
-    let (mut manager, preferences) = match restored {
-        Some(mut state) => {
-            if config.is_none() {
-                state.preferences.upgrade_legacy_defaults();
-            }
-            (state.manager, config.unwrap_or(state.preferences))
-        }
-        None => (WorkspaceManager::default(), config.unwrap_or_default()),
+    let (mut manager, mut fallback) = match restored {
+        Some(state) => (state.manager, state.preferences),
+        None => (WorkspaceManager::default(), Config::default()),
     };
+    fallback.upgrade_legacy_defaults();
+    let preferences = Config::initialize(
+        &kiterm_platform::config_dir(),
+        kiterm_platform::legacy_config_file().as_deref(),
+        fallback,
+    )?;
     preferences.validate()?;
     if manager.workspaces.is_empty() {
         manager.create("Workspace 1".into(), preferences.working_directory.clone());
     }
+    kiterm_platform::set_application_name("Kiterm");
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_title("Kiterm")
+            .with_transparent(true)
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([640.0, 360.0]),
         ..Default::default()
@@ -56,29 +60,16 @@ fn run() -> Result<()> {
         "Kiterm",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            cc.egui_ctx.style_mut(|s| {
-                s.visuals.panel_fill = match preferences.theme {
-                    Theme::Dark => Color32::from_rgb(24, 26, 32),
-                    Theme::Midnight => Color32::from_rgb(13, 18, 29),
-                };
-                s.visuals.selection.bg_fill = Color32::from_rgb(46, 62, 85);
-                s.spacing.button_padding = Vec2::new(8.0, 6.0);
-            });
-            if let Some((bytes, index)) = kiterm_platform::font(&preferences.font_family) {
-                let mut fonts = egui::FontDefinitions::default();
-                let mut data = egui::FontData::from_owned(bytes);
-                data.index = index;
-                fonts.font_data.insert("terminal".into(), Arc::new(data));
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Monospace)
-                    .or_default()
-                    .insert(0, "terminal".into());
-                cc.egui_ctx.set_fonts(fonts);
-            }
             let mut app = App::new(manager, preferences, state_path)?;
+            app.apply_appearance(&cc.egui_ctx);
             app.reconcile(&cc.egui_ctx);
+            let wake = cc.egui_ctx.clone();
+            app.native_menu =
+                kiterm_platform::SettingsMenu::install(move || wake.request_repaint())?;
+            match kiterm_platform::metrics::SystemMonitor::start() {
+                Ok(monitor) => app.metrics_monitor = Some(monitor),
+                Err(e) => tracing::warn!("System metrics unavailable: {e}"),
+            }
             Ok(Box::new(app))
         }),
     )
@@ -100,6 +91,7 @@ enum ClosedItem {
 struct App {
     manager: WorkspaceManager,
     preferences: Config,
+    config_path: PathBuf,
     dispatcher: Dispatcher,
     state_path: PathBuf,
     // Terminal-tab IDs own sessions; pane IDs own geometry and focus.
@@ -113,7 +105,10 @@ struct App {
     base_font_size: f32,
     terminal_events: Vec<Event>,
     content_bounds: LayoutRect,
-    settings: Option<String>,
+    settings: Option<Settings>,
+    appearance: ThemeColors,
+    system_dark: bool,
+    scroll_remainder: HashMap<Uuid, f32>,
     flash_until: Option<std::time::Instant>,
     new_window: bool,
     configuration_reloaded: bool,
@@ -123,16 +118,23 @@ struct App {
     windows: Vec<(egui::ViewportId, App)>,
     last_directory_refresh: Option<std::time::Instant>,
     closed_items: Vec<ClosedItem>,
+    native_menu: Option<kiterm_platform::SettingsMenu>,
+    menu_viewport: egui::ViewportId,
+    metrics_monitor: Option<kiterm_platform::metrics::SystemMonitor>,
+    metric_history: Vec<kiterm_platform::metrics::SystemSample>,
 }
+#[cfg(test)]
 const DIVIDER: f32 = 6.0;
 const MIN_PANE: [f32; 2] = [160.0, 100.0];
 impl App {
     fn new(manager: WorkspaceManager, preferences: Config, state_path: PathBuf) -> Result<Self> {
         let dispatcher = Dispatcher::new(&preferences.keybindings)?;
         let base_font_size = preferences.font_size;
+        let appearance = preferences.theme_colors(&kiterm_platform::config_dir(), true)?;
         Ok(Self {
             manager,
             preferences,
+            config_path: kiterm_platform::config_dir().join("config.toml"),
             dispatcher,
             state_path,
             base_font_size,
@@ -145,6 +147,9 @@ impl App {
             terminal_events: Vec::new(),
             content_bounds: LayoutRect::default(),
             settings: None,
+            appearance,
+            system_dark: true,
+            scroll_remainder: HashMap::new(),
             flash_until: None,
             new_window: false,
             configuration_reloaded: false,
@@ -154,12 +159,30 @@ impl App {
             windows: Vec::new(),
             last_directory_refresh: None,
             closed_items: Vec::new(),
+            native_menu: None,
+            menu_viewport: egui::ViewportId::ROOT,
+            metrics_monitor: None,
+            metric_history: Vec::new(),
         })
+    }
+    fn minimum_pane(&self) -> [f32; 2] {
+        [
+            MIN_PANE[0].max(self.preferences.terminal_padding * 2.0 + 50.0),
+            MIN_PANE[1].max(
+                self.preferences.header_height() + self.preferences.terminal_padding * 2.0 + 40.0,
+            ),
+        ]
     }
     fn geometry(&self) -> Geometry {
         self.manager
             .active()
-            .map(|w| w.layout.geometry(self.content_bounds, DIVIDER, MIN_PANE))
+            .map(|w| {
+                w.layout.geometry(
+                    self.content_bounds,
+                    self.preferences.divider_width,
+                    self.minimum_pane(),
+                )
+            })
             .unwrap_or_default()
     }
     fn split(&mut self, down: bool, ctx: &egui::Context) -> Result<()> {
@@ -176,9 +199,9 @@ impl App {
             .context("Focused pane has no geometry")?
             .1;
         let enough_room = if down {
-            rect.height >= MIN_PANE[1] * 2.0 + DIVIDER
+            rect.height >= self.minimum_pane()[1] * 2.0 + self.preferences.divider_width
         } else {
-            rect.width >= MIN_PANE[0] * 2.0 + DIVIDER
+            rect.width >= self.minimum_pane()[0] * 2.0 + self.preferences.divider_width
         };
         if !enough_room {
             self.toast = Some(kiterm_ui::Toast::new(
@@ -368,7 +391,13 @@ impl App {
         ctx.request_repaint();
         Ok(())
     }
-    fn request_workspace_close(&mut self, id: Uuid) {
+    fn request_workspace_close(&mut self, id: Uuid, ctx: &egui::Context) {
+        if !self.preferences.confirm_workspace_close {
+            self.close_workspace(id, ctx);
+            self.reconcile(ctx);
+            self.persist();
+            return;
+        }
         if self.manager.workspaces.iter().any(|w| w.id == id)
             && self.pending_workspace_close.map(|(pending, _)| pending) != Some(id)
         {
@@ -411,35 +440,146 @@ impl App {
         }
     }
     fn reload_configuration(&mut self, ctx: &egui::Context) -> Result<()> {
-        let config =
-            Config::load(&kiterm_platform::config_dir().join("config.toml"))?.unwrap_or_default();
-        let dispatcher = Dispatcher::new(&config.keybindings)?;
-        self.base_font_size = config.font_size;
-        self.preferences = config;
-        self.dispatcher = dispatcher;
-        self.apply_appearance(ctx);
+        let text = std::fs::read_to_string(&self.config_path)?;
+        let config = Config::parse(&text, &self.preferences)?;
+        self.accept_configuration(config, ctx)?;
         self.configuration_reloaded = true;
         Ok(())
     }
-    fn apply_appearance(&self, ctx: &egui::Context) {
-        ctx.style_mut(|s| {
-            s.visuals.panel_fill = match self.preferences.theme {
-                Theme::Dark => Color32::from_rgb(24, 26, 32),
-                Theme::Midnight => Color32::from_rgb(13, 18, 29),
+    fn accept_configuration(&mut self, config: Config, ctx: &egui::Context) -> Result<()> {
+        config.validate()?;
+        let dispatcher = Dispatcher::new(&config.keybindings)?;
+        let dark = ctx.system_theme() != Some(egui::Theme::Light);
+        let colors = config.theme_colors(
+            self.config_path
+                .parent()
+                .unwrap_or(std::path::Path::new(".")),
+            dark,
+        )?;
+        self.preferences = config;
+        self.dispatcher = dispatcher;
+        self.appearance = colors;
+        self.system_dark = dark;
+        self.base_font_size = self.preferences.font_size;
+        self.configure_sessions()?;
+        self.apply_appearance(ctx);
+        ctx.request_repaint();
+        Ok(())
+    }
+    fn save_configuration(
+        &mut self,
+        config: Config,
+        path: &std::path::Path,
+        ctx: &egui::Context,
+    ) -> Result<()> {
+        config.validate()?;
+        config.theme_colors(
+            path.parent().unwrap_or(std::path::Path::new(".")),
+            ctx.system_theme() != Some(egui::Theme::Light),
+        )?;
+        anyhow::ensure!(
+            std::path::Path::new(&config.shell).is_file(),
+            "Choose an existing shell executable"
+        );
+        anyhow::ensure!(
+            config.working_directory.is_dir(),
+            "Choose an existing working directory"
+        );
+        config.save(path)?;
+        self.accept_configuration(config, ctx)?;
+        self.configuration_reloaded = true;
+        self.persist();
+        Ok(())
+    }
+    fn configure_sessions(&mut self) -> Result<()> {
+        let palette = kiterm_terminal::Palette {
+            foreground: self.appearance.foreground.0,
+            background: self.appearance.background.0,
+            ansi: self.appearance.ansi.map(|c| c.0),
+        };
+        for session in self.sessions.values_mut() {
+            session.configure(
+                palette.clone(),
+                self.preferences.scrollback_lines,
+                cursor_shape(self.preferences.cursor_shape),
+                self.preferences.cursor_blink,
+            )?;
+        }
+        Ok(())
+    }
+    fn install_fonts(&self, ctx: &egui::Context, preview: Option<&str>) {
+        let interface = if self.preferences.ui_font_family.is_empty() {
+            None
+        } else {
+            kiterm_platform::font(&self.preferences.ui_font_family)
+        };
+        let mut fonts = kiterm_renderer::fonts_with_ui(
+            kiterm_platform::font(&self.preferences.font_family),
+            interface,
+        );
+        if let Some(family) = preview {
+            let mut fallbacks = fonts.families[&egui::FontFamily::Monospace].clone();
+            fallbacks.retain(|name| name != "terminal");
+            if let Some((bytes, index)) = kiterm_platform::font(family) {
+                let mut data = egui::FontData::from_owned(bytes);
+                data.index = index;
+                fonts
+                    .font_data
+                    .insert("settings-preview".into(), Arc::new(data));
+                fallbacks.insert(0, "settings-preview".into());
             }
-        });
-        if let Some((bytes, index)) = kiterm_platform::font(&self.preferences.font_family) {
-            let mut fonts = egui::FontDefinitions::default();
-            let mut font = egui::FontData::from_owned(bytes);
-            font.index = index;
-            fonts.font_data.insert("terminal".into(), Arc::new(font));
             fonts
                 .families
-                .entry(egui::FontFamily::Monospace)
-                .or_default()
-                .insert(0, "terminal".into());
-            ctx.set_fonts(fonts);
+                .insert(egui::FontFamily::Name("settings-preview".into()), fallbacks);
         }
+        ctx.set_fonts(fonts);
+    }
+    fn apply_visuals(&self, ctx: &egui::Context) {
+        let colors = &self.appearance;
+        ctx.style_mut(|s| {
+            s.visuals = if colors.dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
+            s.visuals.panel_fill = ui_color(colors.sidebar);
+            s.visuals.window_fill = ui_color(colors.header);
+            s.visuals.override_text_color = Some(ui_color(colors.foreground));
+            s.visuals.selection.bg_fill = ui_color(colors.accent);
+            s.visuals.selection.stroke.color = ui_color(colors.foreground);
+            s.visuals.widgets.inactive.fg_stroke.color = ui_color(colors.foreground);
+            s.visuals.widgets.noninteractive.fg_stroke.color = ui_color(colors.muted);
+            s.visuals.widgets.hovered.bg_fill = ui_color(colors.active_header);
+            s.visuals.widgets.active.bg_fill = ui_color(colors.accent);
+            s.spacing.item_spacing.y =
+                if self.preferences.density == kiterm_config::Density::Compact {
+                    4.0
+                } else {
+                    8.0
+                };
+            s.spacing.button_padding = Vec2::new(8.0, s.spacing.item_spacing.y);
+            for (kind, size) in [
+                (egui::TextStyle::Body, self.preferences.ui_font_size),
+                (egui::TextStyle::Button, self.preferences.ui_font_size),
+                (
+                    egui::TextStyle::Small,
+                    (self.preferences.ui_font_size - 3.0).max(8.0),
+                ),
+                (
+                    egui::TextStyle::Heading,
+                    self.preferences.ui_font_size + 6.0,
+                ),
+            ] {
+                s.text_styles.insert(kind, egui::FontId::proportional(size));
+            }
+        });
+    }
+    fn apply_appearance(&self, ctx: &egui::Context) {
+        self.apply_visuals(ctx);
+        self.install_fonts(
+            ctx,
+            self.settings.as_ref().map(|s| s.draft.font_family.as_str()),
+        );
     }
 
     fn report(&mut self, result: Result<()>) {
@@ -466,6 +606,7 @@ impl App {
             .collect();
         let ids: HashSet<_> = wanted.iter().map(|(id, _)| *id).collect();
         self.sessions.retain(|id, _| ids.contains(id));
+        self.scroll_remainder.retain(|id, _| ids.contains(id));
         self.failures.retain(|id, _| ids.contains(id));
         for (id, directory) in wanted {
             if self.sessions.contains_key(&id) || self.failures.contains_key(&id) {
@@ -488,6 +629,8 @@ impl App {
                 }
             }
         }
+        let result = self.configure_sessions();
+        self.report(result);
     }
     fn active_pane(&self) -> Option<Uuid> {
         Some(self.manager.active()?.active_pane)
@@ -499,6 +642,9 @@ impl App {
         ctx.request_repaint();
         match command {
             kiterm_ui::Command::Action(action) => self.action(action, ctx),
+            kiterm_ui::Command::SidebarWidth(width) => {
+                self.preferences.sidebar_width = width.clamp(150.0, 500.0);
+            }
             kiterm_ui::Command::SelectWorkspace(id) => {
                 self.manager.select(id);
                 self.last_directory_refresh = None;
@@ -520,6 +666,10 @@ impl App {
             kiterm_ui::Command::NewTab(pane) => {
                 self.focus_pane(pane);
                 self.action(Action::NewTab, ctx);
+            }
+            kiterm_ui::Command::PaneAction(pane, action) => {
+                self.focus_pane(pane);
+                self.action(action, ctx);
             }
             kiterm_ui::Command::CloseTab(pane, id) => {
                 self.focus_pane(pane);
@@ -561,7 +711,7 @@ impl App {
             self.close_pane(id, ctx);
         }
         if let Some(id) = close_workspace {
-            self.request_workspace_close(id);
+            self.request_workspace_close(id, ctx);
         }
     }
     fn refresh_directories(&mut self, ctx: &egui::Context, force: bool) {
@@ -637,8 +787,12 @@ impl App {
                     _ => Navigation::Down,
                 };
                 if let Some(tab) = self.manager.active_mut() {
-                    tab.layout
-                        .resize_pane(tab.active_pane, direction, 20.0, &geometry);
+                    tab.layout.resize_pane(
+                        tab.active_pane,
+                        direction,
+                        self.preferences.pane_resize_step,
+                        &geometry,
+                    );
                 }
             }
             EqualizeSplits => {
@@ -681,17 +835,23 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
             OpenSettings => {
-                let result = (|| -> Result<()> {
-                    let path = kiterm_platform::config_dir().join("config.toml");
-                    let text = if path.exists() {
-                        std::fs::read_to_string(path)?
-                    } else {
-                        toml::to_string_pretty(&self.preferences)?
-                    };
-                    self.settings = Some(text);
-                    Ok(())
-                })();
-                self.report(result);
+                if self.settings.is_some() {
+                    return;
+                }
+                let result = Settings::new(
+                    self.preferences.clone(),
+                    ctx.system_theme() != Some(egui::Theme::Light),
+                    self.config_path
+                        .parent()
+                        .unwrap_or(std::path::Path::new(".")),
+                );
+                match result {
+                    Ok(settings) => {
+                        self.install_fonts(ctx, Some(&settings.draft.font_family));
+                        self.settings = Some(settings);
+                    }
+                    Err(e) => self.report(Err(e)),
+                }
             }
             ReloadConfiguration => {
                 let result = self.reload_configuration(ctx);
@@ -730,7 +890,7 @@ impl App {
             }
             CloseWorkspace => {
                 if let Some(id) = self.manager.active_workspace {
-                    self.request_workspace_close(id);
+                    self.request_workspace_close(id, ctx);
                 }
             }
             ToggleSidebar => self.preferences.sidebar_visible = !self.preferences.sidebar_visible,
@@ -932,8 +1092,20 @@ impl App {
         let Some(session) = self.sessions.get_mut(&terminal_id) else {
             return;
         };
-        let cell = kiterm_renderer::cell_size(ui, self.preferences.font_size);
-        let area = rect.shrink(8.0);
+        let font = egui::FontId::monospace(self.preferences.font_size);
+        let cell = kiterm_renderer::cell_size_spaced(
+            ui,
+            &font,
+            self.preferences.line_spacing,
+            self.preferences.character_spacing,
+        );
+        let padding = self
+            .preferences
+            .terminal_padding
+            .min(rect.width() / 2.0)
+            .min(rect.height() / 2.0)
+            .max(0.0);
+        let area = rect.shrink(padding);
         let result = (|| -> Result<()> {
             session.resize(
                 (area.width() / cell.x).floor().max(2.0) as u16,
@@ -967,7 +1139,10 @@ impl App {
                 if response.hovered() {
                     let delta = ui.input(|i| i.smooth_scroll_delta.y);
                     if delta.abs() > 0.0 {
-                        let lines = (delta / cell.y).round() as i32;
+                        let remainder = self.scroll_remainder.entry(terminal_id).or_default();
+                        *remainder += delta * self.preferences.scroll_speed / cell.y;
+                        let lines = remainder.trunc() as i32;
+                        *remainder -= lines as f32;
                         if lines != 0 {
                             if session.mode()?.contains(Mode::ALT_SCREEN) {
                                 let sequence = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
@@ -985,7 +1160,26 @@ impl App {
             if !focused {
                 snapshot.cursor = None;
             }
-            kiterm_renderer::paint(ui, area, cell, self.preferences.font_size, &snapshot);
+            if focused && self.preferences.cursor_blink {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+                if (ui.input(|i| i.time) * 2.0) as u64 % 2 == 1 {
+                    snapshot.cursor = None;
+                }
+            }
+            kiterm_renderer::paint(
+                ui,
+                area,
+                cell,
+                &snapshot,
+                &kiterm_renderer::PaintStyle {
+                    font,
+                    background: self.appearance.background.0,
+                    selection_background: self.appearance.selection_background.0,
+                    selection_foreground: self.appearance.selection_foreground.0,
+                    cursor: self.appearance.cursor.0,
+                },
+            );
             if let Some(status) = &session.exited {
                 ui.painter().text(
                     area.left_bottom(),
@@ -1111,6 +1305,24 @@ impl App {
         }
     }
     fn draw(&mut self, ctx: &egui::Context) {
+        let dark = ctx.system_theme() != Some(egui::Theme::Light);
+        if self.preferences.theme == Theme::System && self.system_dark != dark {
+            self.system_dark = dark;
+            match self.preferences.theme_colors(
+                self.config_path
+                    .parent()
+                    .unwrap_or(std::path::Path::new(".")),
+                dark,
+            ) {
+                Ok(colors) => {
+                    self.appearance = colors;
+                    self.apply_visuals(ctx);
+                    let result = self.configure_sessions();
+                    self.report(result);
+                }
+                Err(e) => self.report(Err(e)),
+            }
+        }
         let mut errors = Vec::new();
         for session in self.sessions.values_mut() {
             if let Err(e) = session.poll() {
@@ -1128,8 +1340,18 @@ impl App {
         if !self.sessions.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
+        let now = chrono::Local::now();
+        let clock = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        let compact_clock = now.format("%d/%m %H:%M").to_string();
+        kiterm_ui::status_footer(
+            ctx,
+            &self.metric_history,
+            &clock,
+            &compact_clock,
+            &self.appearance,
+        );
         let blocked = self.blocked();
-        for command in kiterm_ui::chrome(ctx, &self.manager, self.preferences.sidebar_visible) {
+        for command in kiterm_ui::chrome(ctx, &self.manager, &self.preferences, &self.appearance) {
             if !blocked {
                 self.command(command, ctx);
             }
@@ -1148,7 +1370,10 @@ impl App {
             );
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(18, 20, 26)))
+            .frame(egui::Frame::NONE.fill(kiterm_renderer::background_color(
+                self.appearance.background.0,
+                self.preferences.background_opacity,
+            )))
             .show(ctx, |ui| {
                 self.content_bounds = layout_rect(ui.available_rect_before_wrap());
                 if self.manager.active().is_some() {
@@ -1271,9 +1496,9 @@ impl App {
                     self.persist();
                 }
                 let color = if response.hovered() || response.dragged() {
-                    Color32::from_rgb(102, 140, 190)
+                    ui_color(self.appearance.accent)
                 } else {
-                    Color32::from_rgb(54, 60, 72)
+                    ui_color(self.appearance.divider)
                 };
                 ui.painter().rect_filled(rect, 0.0, color);
             }
@@ -1304,7 +1529,7 @@ impl App {
                 rect.min,
                 egui::pos2(
                     rect.right(),
-                    (rect.top() + kiterm_ui::PANE_HEADER_HEIGHT).min(rect.bottom()),
+                    (rect.top() + self.preferences.header_height()).min(rect.bottom()),
                 ),
             );
             let terminal_rect =
@@ -1318,16 +1543,21 @@ impl App {
                     ui,
                     header,
                     pane,
-                    if self.active_pane() == Some(id) && flash {
-                        Color32::from_rgb(58, 69, 86)
-                    } else if self.active_pane() == Some(id) {
-                        Color32::from_rgb(35, 38, 45)
-                    } else {
-                        Color32::from_rgb(24, 26, 31)
-                    },
                     multiple,
                     !self.blocked(),
-                    &home,
+                    &kiterm_ui::PaneHeaderStyle {
+                        background: ui_color(self.appearance.header),
+                        selection: (self.active_pane() == Some(id)).then(|| {
+                            ui_color(if flash {
+                                self.appearance.accent
+                            } else {
+                                self.appearance.foreground
+                            })
+                        }),
+                        config: &self.preferences,
+                        colors: &self.appearance,
+                        home: &home,
+                    },
                 ));
             }
             ui.scope_builder(
@@ -1371,45 +1601,30 @@ impl App {
         }
     }
     fn settings_ui(&mut self, ctx: &egui::Context) {
-        let Some(text) = &mut self.settings else {
+        let Some(mut settings) = self.settings.take() else {
             return;
         };
-        let mut open = true;
-        let mut save = false;
-        egui::Window::new("Settings · config.toml")
-            .id(egui::Id::new(("settings", ctx.viewport_id())))
-            .open(&mut open)
-            .default_size([620.0, 460.0])
-            .show(ctx, |ui| {
-                ui.label("TOML configuration. Save and apply validates before changing settings.");
-                egui::ScrollArea::vertical()
-                    .max_height(360.0)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(text)
-                                .code_editor()
-                                .desired_width(f32::INFINITY),
-                        );
-                    });
-                save = ui.button("Save and apply").clicked();
-            });
-        if save {
-            let result = (|| -> Result<()> {
-                let text = self.settings.as_ref().context("Settings closed")?;
-                let config: Config = toml::from_str(text)?;
-                config.validate()?;
-                let path = kiterm_platform::config_dir().join("config.toml");
-                std::fs::create_dir_all(path.parent().context("Config path")?)?;
-                std::fs::write(path, text)?;
-                self.reload_configuration(ctx)?;
-                self.persist();
-                Ok(())
-            })();
-            self.report(result);
+        let response = settings.show(ctx);
+        if response.font_changed {
+            self.install_fonts(ctx, Some(&settings.draft.font_family));
         }
-        if !open {
-            self.settings = None;
-            ctx.request_repaint();
+        if response.save {
+            let result = settings
+                .candidate()
+                .and_then(|config| self.save_configuration(config, &self.config_path.clone(), ctx));
+            match result {
+                Ok(()) => {
+                    settings.error = None;
+                    self.toast = Some(kiterm_ui::Toast::new(ctx, "Settings saved"));
+                    self.install_fonts(ctx, Some(&settings.draft.font_family));
+                }
+                Err(e) => settings.error = Some(format!("{e:#}")),
+            }
+        }
+        if response.close {
+            self.install_fonts(ctx, None);
+        } else {
+            self.settings = Some(settings);
         }
     }
     fn propagate_configuration(&mut self, ctx: &egui::Context) {
@@ -1425,7 +1640,17 @@ impl App {
         }
         if let Some(config) = config {
             // The originating window already validated config and applied shared fonts/style.
+            if let Ok(colors) = config.theme_colors(
+                self.config_path
+                    .parent()
+                    .unwrap_or(std::path::Path::new(".")),
+                ctx.system_theme() != Some(egui::Theme::Light),
+            ) {
+                self.appearance = colors;
+            }
             self.preferences = config.clone();
+            let result = self.configure_sessions();
+            self.report(result);
             self.base_font_size = config.font_size;
             match Dispatcher::new(&config.keybindings) {
                 Ok(d) => self.dispatcher = d,
@@ -1436,7 +1661,10 @@ impl App {
             }
             self.persist();
             for (_, window) in &mut self.windows {
+                window.appearance = self.appearance.clone();
                 window.preferences = config.clone();
+                let result = window.configure_sessions();
+                window.report(result);
                 window.base_font_size = config.font_size;
                 window.dispatcher = self.dispatcher.clone();
                 window.persist();
@@ -1444,6 +1672,34 @@ impl App {
             ctx.request_repaint();
         }
     }
+    fn native_menu_action(
+        &mut self,
+        command: kiterm_platform::SettingsMenuAction,
+        ctx: &egui::Context,
+    ) {
+        let action = match command {
+            kiterm_platform::SettingsMenuAction::OpenSettings => Action::OpenSettings,
+            kiterm_platform::SettingsMenuAction::ReloadConfiguration => Action::ReloadConfiguration,
+        };
+        let focused = ctx.input(|i| {
+            i.raw
+                .viewports
+                .iter()
+                .find_map(|(id, info)| (info.focused == Some(true)).then_some(*id))
+        });
+        let focused = focused.unwrap_or(self.menu_viewport);
+        self.menu_viewport = focused;
+        if let Some((_, window)) = self.windows.iter_mut().find(|(id, _)| *id == focused) {
+            window.action(action, ctx);
+        } else if self.root_hidden {
+            if let Some((_, window)) = self.windows.first_mut() {
+                window.action(action, ctx);
+            }
+        } else {
+            self.action(action, ctx);
+        }
+    }
+
     fn draw_windows(&mut self, ctx: &egui::Context) {
         self.propagate_configuration(ctx);
         let mut requests = Vec::new();
@@ -1475,10 +1731,12 @@ impl App {
             }
         }
         for (id, window) in &mut self.windows {
+            window.metric_history.clone_from(&self.metric_history);
             ctx.show_viewport_immediate(
                 *id,
                 egui::ViewportBuilder::default()
                     .with_title("Kiterm")
+                    .with_transparent(true)
                     .with_inner_size([1180.0, 760.0])
                     .with_min_inner_size([640.0, 360.0]),
                 |ctx, _| {
@@ -1549,23 +1807,57 @@ fn ui_rect(rect: LayoutRect) -> Rect {
     )
 }
 impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // The OS compositor must see through unpainted pixels in every viewport.
+        [0.0; 4]
+    }
+
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.capture_events(&mut raw.events);
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(monitor) = &self.metrics_monitor {
+            self.metric_history = monitor.samples();
+        }
+        if let Some(focused) = ctx.input(|i| {
+            i.raw
+                .viewports
+                .iter()
+                .find_map(|(id, info)| (info.focused == Some(true)).then_some(*id))
+        }) {
+            self.menu_viewport = focused;
+        }
+        if let Some(menu) = &self.native_menu {
+            for command in menu.take_actions() {
+                self.native_menu_action(command, ctx);
+            }
+        }
         if !self.root_hidden {
             self.draw(ctx);
         }
         self.draw_windows(ctx);
     }
     fn on_exit(&mut self) {
+        self.metrics_monitor.take();
         self.persist();
         self.sessions.clear();
         for (_, window) in &mut self.windows {
             window.persist();
             window.sessions.clear();
         }
+    }
+}
+
+fn ui_color(value: kiterm_config::Color) -> Color32 {
+    let [r, g, b] = value.0;
+    Color32::from_rgb(r, g, b)
+}
+fn cursor_shape(shape: kiterm_config::CursorShape) -> kiterm_terminal::CursorStyle {
+    match shape {
+        kiterm_config::CursorShape::Block => kiterm_terminal::CursorStyle::Block,
+        kiterm_config::CursorShape::Beam => kiterm_terminal::CursorStyle::Beam,
+        kiterm_config::CursorShape::Underline => kiterm_terminal::CursorStyle::Underline,
     }
 }
 
