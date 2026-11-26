@@ -10,3 +10,7 @@ egui.workspace = true
 uuid.workspace = true
 kiterm-workspace = { path = "../workspace" }
 kiterm-keybindings = { path = "../keybindings" }
+
+kiterm-config = { path = "../config" }
+
+kiterm-platform = { path = "../platform" }

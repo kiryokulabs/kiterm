@@ -24,3 +24,5 @@ kiterm-terminal = { path = "../terminal" }
 kiterm-renderer = { path = "../renderer" }
 kiterm-ui = { path = "../ui" }
 toml.workspace = true
+
+chrono.workspace = true

@@ -1,0 +1,74 @@
+#[cfg(target_os = "macos")]
+fn main() {
+    if std::env::var_os("KITERM_TEST_NATIVE_MENU").is_none() {
+        println!("Native AppKit menu check skipped; run with KITERM_TEST_NATIVE_MENU=1.");
+        return;
+    }
+    use kiterm_platform::{SettingsMenu, SettingsMenuAction};
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_foundation::NSString;
+    use std::{cell::Cell, rc::Rc};
+
+    let mtm = MainThreadMarker::new().unwrap();
+    kiterm_platform::set_application_name("Kiterm");
+    let app = NSApplication::sharedApplication(mtm);
+    let bar = NSMenu::new(mtm);
+    let parent = NSMenuItem::new(mtm);
+    let menu = NSMenu::new(mtm);
+    // Stand in for winit's existing standard menu; verify it is not replaced.
+    let about = NSMenuItem::new(mtm);
+    about.setTitle(&NSString::from_str("About Kiterm"));
+    menu.addItem(&about);
+    menu.addItem(&NSMenuItem::separatorItem(mtm));
+    let quit = NSMenuItem::new(mtm);
+    quit.setTitle(&NSString::from_str("Quit Kiterm"));
+    menu.addItem(&quit);
+    parent.setSubmenu(Some(&menu));
+    bar.addItem(&parent);
+    app.setMainMenu(Some(&bar));
+
+    let wakes = Rc::new(Cell::new(0));
+    let callback_wakes = wakes.clone();
+    let installed = SettingsMenu::install(move || callback_wakes.set(callback_wakes.get() + 1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(menu.numberOfItems(), 6);
+    assert_eq!(menu.itemAtIndex(0).unwrap(), about);
+    assert_eq!(menu.itemAtIndex(5).unwrap(), quit);
+    assert_eq!(
+        menu.itemAtIndex(2).unwrap().title().to_string(),
+        "Settings…"
+    );
+    assert_eq!(
+        menu.itemAtIndex(3).unwrap().title().to_string(),
+        "Reload Configuration"
+    );
+    assert!(menu.itemAtIndex(2).unwrap().keyEquivalent().is_empty());
+    assert!(menu.itemAtIndex(3).unwrap().keyEquivalent().is_empty());
+    menu.performActionForItemAtIndex(2);
+    assert_eq!(
+        installed.take_actions(),
+        vec![SettingsMenuAction::OpenSettings]
+    );
+    assert!(
+        installed.take_actions().is_empty(),
+        "Each click must dispatch only once"
+    );
+    menu.performActionForItemAtIndex(3);
+    assert_eq!(
+        installed.take_actions(),
+        vec![SettingsMenuAction::ReloadConfiguration]
+    );
+    assert_eq!(wakes.get(), 2, "Both actions must wake an idle event loop");
+    drop(installed);
+    assert_eq!(menu.numberOfItems(), 3);
+    assert_eq!(menu.itemAtIndex(0).unwrap(), about);
+    assert_eq!(menu.itemAtIndex(2).unwrap(), quit);
+    println!("Native AppKit menu installation, actions, wakeup and cleanup passed.");
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    println!("Native global application menu is currently macOS-only.");
+}

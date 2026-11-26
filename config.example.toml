@@ -1,11 +1,36 @@
-# Copy to ~/Library/Application Support/Kiterm/config.toml on macOS.
-# Omitted values use defaults. Paths must be absolute; ~ is not expanded.
+# Application preferences: ~/.config/kiterm/config.toml (created on first launch).
+# Omitted fields retain saved preferences/defaults. Shell additions: sibling zshrc.
+# Paths must be absolute; ~ is not expanded. More detail: docs/SETTINGS.md.
 shell = "/bin/zsh"
 # working_directory = "/Users/your-name/projects"
-font_family = "Menlo"
+font_family = "IosevkaTerm NF" # embedded Hack Nerd Font Mono fallback if unavailable
 font_size = 14.0
-theme = "dark" # dark or midnight
+background_opacity = 1.0 # 0.0 transparent, 1.0 opaque; try 0.85
+theme = "dark" # dark, light, midnight, kanagawa, catppuccin, system, custom
 sidebar_visible = true
+
+# Graphical Settings can edit all of these; lengths are logical pixels.
+line_spacing = 0.0
+character_spacing = 0.0
+ui_font_family = "" # empty = default UI font; independent of terminal font
+ui_font_size = 14.0
+sidebar_width = 210.0
+sidebar_font_size = 14.0
+header_font_size = 12.0
+density = "compact" # compact or comfortable
+terminal_padding = 8.0
+divider_width = 6.0
+full_paths = false
+cursor_shape = "block" # block, beam, underline; applications can override shape
+cursor_blink = false
+scrollback_lines = 10000
+scroll_speed = 1.0
+pane_resize_step = 20.0
+confirm_workspace_close = true
+
+# For a custom theme, choose theme = "custom" above, then:
+# custom_theme = "my-theme.toml" # inside ~/.config/kiterm/themes/
+# Optional complete color overrides use [colors]; see docs/SETTINGS.md.
 
 # Omit keybindings to use all built-in defaults.
 # If supplied, this array REPLACES the defaults, allowing shortcuts to be disabled.
