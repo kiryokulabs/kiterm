@@ -1421,3 +1421,230 @@ Suggest short, task-based git commits for the current uncommitted changes.
 - Shared: crates/app/src/{main,tests}.rs, crates/ui/src/lib.rs,
   crates/config/src/lib.rs, crates/platform/src/lib.rs, crates/renderer/src/lib.rs.
 - New assets/modules and documentation listed by git status.
+
+---
+## Goal
+Polish Settings and the workspace sidebar into a restrained, professional native UI.
+
+## Instructions
+- User prefers clean/sober styling; remove redundant WORKSPACES title.
+- Improve settings typography, inputs, alignment and visual hierarchy without
+  changing configuration semantics or adding dependencies/features.
+
+## Discoveries
+- An unconstrained horizontal layout's vertical separator consumed all remaining
+  dialog height, clipping footer buttons. Constrain the navigation/content body
+  explicitly before placing the persistent action row.
+- Scoped Settings typography keeps terminal/sidebar font sizing and sessions
+  unchanged. Inputs/buttons use consistent height and small corner radii.
+
+## Accomplished
+- Sidebar now has full-width padded workspace rows, subtle hover/active backgrounds,
+  active accent marker, single-line name ellipsis/full tooltip and no WORKSPACES label.
+- Settings now has vertical category navigation, aligned form grids, consistent
+  controls/text hierarchy, scrolling preview/content and persistent footer actions.
+- Existing 34 app tests pass after fixing the body-height issue; no shell/config
+  behavior changes. Engram tools unavailable; style preference/decisions saved here.
+
+## Next Steps
+- Add compact-screen/style regression checks, run full suite/Clippy/release and
+  native smoke; do not claim manual visual acceptance without actually doing it.
+
+## Relevant Files
+- crates/app/src/settings.rs — styling/layout of existing settings controls.
+- crates/ui/src/lib.rs — workspace sidebar presentation only.
+
+### Final validation and handoff
+## Goal
+Deliver the requested professional styling for Settings and the workspace sidebar.
+
+## Instructions
+Clean/sober presentation, no redundant WORKSPACES title, preserve all behavior.
+
+## Discoveries
+- Keep dialog styling scoped; terminal preview and configured sidebar/header sizes
+  continue to use their existing fonts. Body control type is normalized to 14px,
+  headings 20px, notes 12px; the configured proportional UI font family is retained.
+- Full-row sidebar custom painting retains labeled/selected accessibility metadata.
+
+## Accomplished
+- Aligned form grids, consistent input/dropdown/button heights, restrained corners,
+  semantic error/warning colors, vertical categories and persistent right-aligned
+  primary action. Preview is inside scrolling content with quieter checkerboard.
+- Sidebar has no title/circle glyphs, padded full-width rows, subtle active/hover
+  styling, accent marker and long-name ellipsis/full detail tooltips.
+- 104 workspace tests passed, 6 opt-in ignored; check/fmt/strict Clippy/release/diff
+  passed. Added compact viewport/category/footer and sidebar-selection tests.
+- Native isolated smoke stayed running; stopped Ctrl+C. Existing XPC warnings;
+  no visual/manual acceptance or Linux execution claimed.
+- README/SETTINGS/VALIDATION updated. Engram tools unavailable; session saved here.
+
+## Next Steps
+- User should inspect actual appearance via cargo run --release, Cmd+, and try
+  sidebar resizing/hover/context menus. No required implementation remains.
+
+## Relevant Files
+- crates/app/src/settings.rs — local styling, category navigation/forms/footer.
+- crates/ui/src/lib.rs — workspace sidebar rows and UI regression test.
+- crates/app/src/tests.rs — compact/large dialog geometry and session regressions.
+- README.md, docs/{SETTINGS,VALIDATION,SESSION}.md — documentation/validation.
+
+---
+## Goal
+Reduce oversized dialog text, style workspace rename and disable Settings collapse.
+
+## Instructions
+- User does not want the Settings collapse arrow or collapse functionality.
+- Workspace rename must match the restrained styled forms; reduce large text.
+
+## Discoveries
+- egui paints a Window title before its content closure, so styling only the body
+  leaves the title inherited from the app's potentially large Heading size.
+- collapsible(false) removes arrow/double-click toggling but does not reopen an
+  already saved collapsed state. Reset that specific Settings collapse state open.
+
+## Accomplished
+- Explicit 16px Settings/workspace dialog titles and section headings; Settings
+  body/buttons 13px, supporting notes 11px. Terminal preview font is unchanged.
+- Settings is non-collapsible, including cached-state recovery.
+- Workspace dialog gets matching padding, restrained corners, 30px name input,
+  compact typography and right-aligned primary action; autofocus/Enter/Escape kept.
+- Added typography/collapse-recovery/double-click and rename/Enter/Escape/session tests.
+- Engram tools unavailable; preferences and discoveries recorded here.
+
+## Next Steps
+- Complete tests, Clippy/release and update documentation with actual results.
+
+## Relevant Files
+- crates/app/src/settings.rs — compact title/type and non-collapsible Window.
+- crates/app/src/main.rs — workspace dialog styling only.
+- crates/app/src/tests.rs — typography, collapse and rename behavior regressions.
+
+### Final validation
+106 workspace tests passed, 6 opt-in ignored. Workspace check, strict all-target
+Clippy, release build, formatting and diff checks passed. New tests verify compact
+16px titles/13px controls even with a 28px global UI preference, recovery from
+stored collapsed Settings state, no double-click collapse, rename Enter/Escape
+behavior and preserving live shell PID. Updated README count and SETTINGS docs.
+No native visual acceptance claimed; restart using cargo run --release.
+
+---
+## Goal
+Fix oversized workspace rename dialog and let Escape cancel every modal.
+
+## Instructions
+- Preserve regular padding; rename should fit its content, not expand empty space.
+- Escape closes all modal types without committing edits or reaching the shell.
+
+## Discoveries
+- The rename action row used a right-to-left layout directly in a vertical parent,
+  so its vertical centering consumed available height. A horizontal row bounds it
+  to control height; existing 16px padding and 30px controls need not change.
+- Escape must be consumed before focused inputs/popups and before dialog drawing,
+  with topmost priority (workspace confirmation, Settings, workspace editor).
+
+## Accomplished
+- Bounded the workspace action row; rename is content-sized with existing padding.
+- Central modal Escape handling cancels the topmost dialog. Settings restores saved
+  preview fonts; no config write, workspace deletion or PTY termination occurs.
+- Modal Escape bypasses global shortcut capture; ordinary terminal Escape remains
+  routed normally when no modal is open.
+- Added geometry tests at two UI sizes, every-modal cancel tests, layered-modal
+  priority and normal/modal Escape routing assertions.
+- Engram tools unavailable; bugfix/decisions recorded locally.
+
+## Next Steps
+- Complete workspace tests/Clippy/release, update documentation, local visual review.
+
+## Relevant Files
+- crates/app/src/main.rs — bounded rename action row and central Escape routing.
+- crates/app/src/tests.rs — size/cancellation/session/input regressions.
+
+### Final validation
+108 workspace tests passed, 6 opt-in ignored. Workspace check, strict all-target
+Clippy, release build, fmt and diff checks passed. Rename geometry is bounded
+under 240px high/440px wide at normal/large global UI sizes; existing paddings kept.
+Tests cancel new/rename/description/Settings/close-confirmation with one Escape,
+verify drafts discarded and live PID unchanged, topmost-only closure, and normal
+terminal Escape routing. README count and SETTINGS docs updated. No native visual
+acceptance claimed; next step is local inspection via cargo run --release.
+
+---
+## Goal
+Add icons to the Settings sidebar categories.
+
+## Instructions
+- Small visual-only change; use the established sober/minimal style.
+
+## Discoveries
+- Fixed-size icon/text atoms keep category labels aligned across selected and
+  frame-less navigation buttons, without increasing the existing 132px column.
+
+## Accomplished
+- Added 14px native vector icons: sun, text T, panel, sliders, keyboard and code
+  chevrons for the six categories. Thin monochrome strokes follow active/muted
+  theme text colors. No emoji, external package or special-font dependency.
+- Kept category names/actions and dimensions; full labels remain in hover tooltips.
+- Extended compact/light/dark navigation tests to verify icon presence/alignment.
+- Engram tools unavailable; style decision/session persisted locally.
+
+## Next Steps
+- Complete workspace checks, Clippy and release; local visual inspection.
+
+## Relevant Files
+- crates/app/src/settings.rs — category icon painting/layout only.
+- crates/app/src/tests.rs — navigation icon/alignment assertions.
+
+### Final validation
+108 workspace tests passed, 6 opt-in ignored; strict all-target Clippy, release,
+formatting and diff checks passed. Existing category/compact viewport test now
+also verifies each icon and consistent label alignment across light/dark themes.
+The first alignment assertion exposed selected/nonselected frame-padding differences;
+kept equal padding via frame(true) + frame_when_inactive(selected), retaining only
+selected/hover backgrounds. Full suite rerun passed. No native visual acceptance
+claimed. SETTINGS docs updated; local launch is cargo run --release.
+
+---
+## Goal
+Make right/down splits inherit the current directory of their parent terminal.
+
+## Instructions
+- A split from www/html must launch its new shell in www/html, not workspace root.
+- Preserve inactive sessions and support both macOS and Linux where native lookup
+  is permitted; keep the smallest correction in existing split/session paths.
+
+## Discoveries
+- Workspace::split_focused built Pane::new(self.directory), ignoring the active
+  pane's selected terminal directory. App::split also skipped the forced cwd
+  refresh already used by NewTab, so recent cd could be missed by 1s polling.
+- Linux process_directory was unsupported; /proc/<pid>/cwd supplies the same
+  native lookup contract without a dependency or shell subprocess.
+
+## Accomplished
+- Split model now inherits its focused tab directory; app forces live refresh
+  before cloning/splitting. All shortcut/hover/context actions share this path.
+- Added Linux /proc cwd reader, retained unsupported fallback for other targets.
+- Added pure model active-tab/other-pane directory cases and real PTY tests for
+  right/down via shortcuts and header commands, including unfocused parent hover,
+  spaces/Unicode paths, stale throttled metadata, child pwd and independent PIDs.
+- Focused native test passed. Fixed a test-command escaping error, not production.
+- Engram tools unavailable; bugfix/discovery recorded here.
+
+## Next Steps
+- Complete workspace tests, Clippy/release, docs and honest platform report.
+
+## Relevant Files
+- crates/workspace/src/lib.rs — inherit selected parent tab directory, unit test.
+- crates/app/src/main.rs — forced cwd refresh before splits.
+- crates/app/src/tests.rs — real-shell directory inheritance regression cases.
+- crates/platform/src/lib.rs — Linux live cwd lookup and own-process test cfg.
+
+### Final validation / handoff
+110 workspace tests passed, 6 opt-in ignored. Workspace check, strict all-target
+Clippy, release, formatting and diff checks passed. Right/down inheritance was
+verified with real macOS /bin/sh PTYs via keyboard and header action paths, stale
+metadata, nonfocused parent, Unicode/spaces and actual child pwd/native cwd.
+Parent sessions stay alive; workspace root stays unchanged. README/PANE_TABS/
+VALIDATION docs updated. Linux reader implemented using std read_link; no Linux
+runtime or cross-build success is claimed. No native GUI manual acceptance claimed.
+Next step: user restarts with cargo run --release and tests their usual shell cd.

@@ -6,7 +6,7 @@ webview, external terminal UI, Swift, Electron, Tauri, Docker, or async runtime.
 
 **Pane-tab update:** every pane has its own path header and terminal tabs. Cmd+T
 opens a terminal in the focused pane; there is no global terminal tab bar or pane
-focus outline. Workspace tests (102), strict Clippy, checks and release build pass
+focus outline. Workspace tests (110), strict Clippy, checks and release build pass
 on macOS. See [pane-tab behavior and migration](docs/PANE_TABS.md); native visual
 acceptance still requires a local desktop check.
 

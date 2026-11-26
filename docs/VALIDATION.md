@@ -141,3 +141,49 @@ the previous value. Non-default application background colors remain opaque.
   test a battery-less machine, transfer data, switch Wi-Fi/Ethernet, disconnect,
   and shrink to half-screen. Allow five seconds for macOS metadata changes and
   two readings for rates. On Linux also check absent/restricted sysfs nodes.
+
+### Settings / workspace-sidebar visual polish
+
+- Workspace suite: 104 passed, 6 opt-in ignored; workspace check, fmt, strict
+  all-target Clippy and release build passed on macOS.
+- New geometry/event tests visit all six settings categories at 640×480 and
+  1200×800 with dark/light themes and a large configured UI size; Save/Cancel/
+  Reset remain in the viewport. Preferences and live shell PIDs are unchanged.
+- Sidebar test verifies title removal, row padding/spacing, name ellipsis, active
+  marker and full-row workspace-selection clicks. Existing context/close tests pass.
+- Initial restyle clipped footer actions because a vertical separator stretched
+  the parent horizontal layout. Bounded the body before placing footer controls;
+  reran all affected settings tests successfully.
+- Native release smoke used isolated temp config/data and /bin/sh. It remained
+  running until Ctrl+C; existing XPC warnings persist. No manual visual acceptance.
+- Local check: inspect navigation/forms/inputs, saved custom UI font, light/dark
+  preview, minimum window size, scrolling/errors, sidebar resize and context menu.
+
+### Compact dialog typography / non-collapsible Settings
+
+106 workspace tests passed; strict Clippy, check, fmt and release passed. New
+headless tests seed a collapsed Settings state, open it with a 28px global UI font,
+double-click the title and verify content remains open and titles stay 16px.
+Rename tests verify 13px controls, action alignment, Enter/Escape semantics and
+unchanged live PTY PID. Native visual review remains local.
+
+### Compact rename / universal modal Escape
+
+108 tests passed; check, strict Clippy, release and fmt passed. Regression tests
+bound rename geometry at normal/large UI sizes, cancel every modal type, preserve
+preferences/workspaces/live PID, verify layered-modal priority and route Escape
+back to the terminal when no modal is open. The action-row layout, not the 16px
+padding, caused excessive rename height; the row is now bounded to its contents.
+Native visual inspection remains local.
+
+### Split-parent directory inheritance
+
+110 workspace tests passed, 6 opt-in ignored; fmt, workspace check, strict
+all-target Clippy and release build passed. Model tests cover selected-tab versus
+workspace-root directories, right/down and nested panes. Native macOS real-shell
+tests execute cd into a path containing spaces/Unicode, deliberately throttle the
+regular refresh and verify actual child cwd/pwd for both shortcuts and header
+actions, including a nonfocused source pane; parent PID remains unchanged.
+Linux uses the native /proc/<pid>/cwd link for the same lookup contract, but actual
+Linux runtime/cross-build was not performed here. Denied lookups keep last-known
+metadata; missing/unusable spawn directories still report the existing error.
