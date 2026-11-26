@@ -140,7 +140,7 @@ impl Workspace {
         self.split_focused(Direction::Vertical)
     }
     fn split_focused(&mut self, direction: Direction) -> Option<Uuid> {
-        let pane_state = Pane::new(self.directory.clone());
+        let pane_state = Pane::new(self.active_pane()?.active_tab()?.directory.clone());
         let pane = pane_state.id;
         if !self.layout.split(self.active_pane, pane, direction) {
             return None;
@@ -344,6 +344,38 @@ mod tests {
             6.0,
             [160.0, 100.0],
         )
+    }
+    #[test]
+    fn splits_inherit_the_focused_terminal_directory_not_the_workspace_root() {
+        let mut w = Workspace::new("A".into(), "/workspace".into());
+        let parent = w.active_pane;
+        w.active_pane_mut()
+            .unwrap()
+            .add_tab("/workspace/www/html".into());
+        let right = w.split_focused_pane_right().unwrap();
+        assert_eq!(
+            w.active_pane().unwrap().active_tab().unwrap().directory,
+            PathBuf::from("/workspace/www/html")
+        );
+        w.active_pane_mut()
+            .unwrap()
+            .active_tab_mut()
+            .unwrap()
+            .directory = "/different/project".into();
+        let down = w.split_focused_pane_down().unwrap();
+        assert_ne!(right, down);
+        assert_eq!(
+            w.active_pane().unwrap().active_tab().unwrap().directory,
+            PathBuf::from("/different/project")
+        );
+        w.focus_pane(parent);
+        assert!(w.select_tab(1));
+        w.split_focused_pane_down().unwrap();
+        assert_eq!(
+            w.active_pane().unwrap().active_tab().unwrap().directory,
+            PathBuf::from("/workspace")
+        );
+        assert_eq!(w.directory, PathBuf::from("/workspace"));
     }
     #[test]
     fn local_tabs_do_not_change_other_panes_or_layout() {

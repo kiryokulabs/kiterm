@@ -51,11 +51,15 @@ Swift, shell hooks or `lsof` subprocess polling is used. The platform-specific
 API is isolated in `crates/platform/src/lib.rs`.
 
 Headers refresh at most once per second, with a forced refresh before opening a
-local terminal. Home paths are abbreviated to `~`; the tooltip contains the full
+local terminal or splitting a pane. Right/down splits inherit the selected
+terminal's live directory, not the workspace root, including header actions on a
+pane without keyboard focus. Home paths are abbreviated to `~`; the tooltip contains the full
 path. The selected tab and every background terminal have their own directory.
 Last-known paths persist for fresh-shell restoration. If process lookup is denied
 or the process has exited, its last-known/startup path is retained. Live lookup is
-currently macOS-only; other platforms retain their known paths.
+also supported on Linux through /proc/<pid>/cwd; unavailable/denied lookups retain
+last-known paths. Other platforms retain their known paths. Linux runtime has not
+been validated in this macOS environment.
 
 API reference: [Apple's proc_info definitions](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info.h).
 

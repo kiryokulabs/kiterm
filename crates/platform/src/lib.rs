@@ -159,14 +159,18 @@ pub fn process_directory(pid: u32) -> std::io::Result<PathBuf> {
     }
     Ok(PathBuf::from(OsString::from_vec(bytes)))
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub fn process_directory(pid: u32) -> std::io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd"))
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn process_directory(_pid: u32) -> std::io::Result<PathBuf> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "Live process directory lookup is not implemented on this platform",
     ))
 }
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod directory_tests {
     #[test]
     fn reads_own_current_directory() {

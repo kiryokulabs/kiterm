@@ -186,6 +186,7 @@ impl App {
             .unwrap_or_default()
     }
     fn split(&mut self, down: bool, ctx: &egui::Context) -> Result<()> {
+        self.refresh_directories(ctx, true);
         let geometry = self.geometry();
         let mut workspace = self
             .manager
@@ -982,23 +983,55 @@ impl App {
         let description = dialog.description;
         let mut submit = false;
         let mut cancel = false;
-        egui::Window::new(if description {
-            "Workspace description"
-        } else if rename {
-            "Rename workspace"
-        } else {
-            "New workspace"
-        })
+        egui::Window::new(
+            egui::RichText::new(if description {
+                "Workspace description"
+            } else if rename {
+                "Rename workspace"
+            } else {
+                "New workspace"
+            })
+            .size(16.0),
+        )
         .id(egui::Id::new(("workspace-dialog", ctx.viewport_id())))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(360.0)
+        .frame(
+            egui::Frame::window(&ctx.style())
+                .inner_margin(16.0)
+                .corner_radius(6.0),
+        )
         .show(ctx, |ui| {
+            {
+                let style = ui.style_mut();
+                style.override_font_id = None;
+                style.override_text_style = None;
+                style
+                    .text_styles
+                    .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
+                style
+                    .text_styles
+                    .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
+                style
+                    .text_styles
+                    .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.0));
+                style.spacing.item_spacing = egui::vec2(12.0, 12.0);
+                style.spacing.button_padding = egui::vec2(10.0, 6.0);
+                style.spacing.interact_size.y = 30.0;
+                style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(3);
+                style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(3);
+                style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(3);
+            }
             ui.label(if description { "Description" } else { "Name" });
             let response = if description {
                 ui.text_edit_multiline(&mut dialog.name)
             } else {
-                ui.text_edit_singleline(&mut dialog.name)
+                ui.add_sized(
+                    [ui.available_width(), 30.0],
+                    egui::TextEdit::singleline(&mut dialog.name).font(egui::TextStyle::Body),
+                )
             };
             if dialog.focus {
                 response.request_focus();
@@ -1006,19 +1039,31 @@ impl App {
             }
             if !rename {
                 ui.label("Working directory (absolute path)");
-                ui.text_edit_singleline(&mut dialog.directory);
+                ui.add_sized(
+                    [ui.available_width(), 30.0],
+                    egui::TextEdit::singleline(&mut dialog.directory),
+                );
             }
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                submit = ui
-                    .button(if description {
-                        "Save"
-                    } else if rename {
-                        "Rename"
-                    } else {
-                        "Create"
-                    })
-                    .clicked();
-                cancel = ui.button("Cancel").clicked();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    submit = ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(if description {
+                                    "Save"
+                                } else if rename {
+                                    "Rename"
+                                } else {
+                                    "Create"
+                                })
+                                .strong(),
+                            )
+                            .fill(ui.visuals().selection.bg_fill),
+                        )
+                        .clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
             });
             submit |= !description && ui.input(|i| i.key_pressed(egui::Key::Enter));
             cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -1305,6 +1350,18 @@ impl App {
         }
     }
     fn draw(&mut self, ctx: &egui::Context) {
+        if self.blocked()
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            if self.pending_workspace_close.is_some() {
+                self.pending_workspace_close = None;
+            } else if self.settings.take().is_some() {
+                self.install_fonts(ctx, None);
+            } else {
+                self.dialog = None;
+            }
+            ctx.request_repaint();
+        }
         let dark = ctx.system_theme() != Some(egui::Theme::Light);
         if self.preferences.theme == Theme::System && self.system_dark != dark {
             self.system_dark = dark;
@@ -1428,7 +1485,9 @@ impl App {
                 ),
                 _ => false,
             };
-            let capture = keyboard && (!blocked || global);
+            let modal_escape=blocked && matches!(event,
+                Event::Key {key:egui::Key::Escape,modifiers,..} if *modifiers==egui::Modifiers::NONE);
+            let capture = keyboard && !modal_escape && (!blocked || global);
             if capture {
                 self.terminal_events.push(event.clone());
             }

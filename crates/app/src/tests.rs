@@ -1751,3 +1751,456 @@ fn footer_local_clock_updates_even_without_workspaces_or_running_shells() {
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn settings_categories_and_footer_fit_compact_windows_without_changing_live_sessions() {
+    for (size, font_size, theme) in [
+        (egui::vec2(640.0, 480.0), 14.0, Theme::Dark),
+        (egui::vec2(1200.0, 800.0), 28.0, Theme::Light),
+    ] {
+        let (mut app, ctx, dir) = fixture();
+        let terminal = app.active_terminal().unwrap();
+        let pid = app.sessions[&terminal].process_id();
+        let mut config = app.preferences.clone();
+        config.ui_font_size = font_size;
+        config.theme = theme;
+        app.accept_configuration(config, &ctx).unwrap();
+        let saved = app.preferences.clone();
+        app.action(Action::OpenSettings, &ctx);
+        {
+            let mut render = |events: Vec<Event>| {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                app.capture_events(&mut raw.events);
+                ctx.run(raw, |ctx| app.draw(ctx))
+            };
+            render(Vec::new());
+            render(Vec::new());
+            let mut out = render(Vec::new());
+            let categories = [
+                "Appearance",
+                "Fonts",
+                "Interface",
+                "Behavior",
+                "Shortcuts",
+                "Advanced TOML",
+            ];
+            for category in categories {
+                let labels = painted_text(&out);
+                let pos = labels
+                    .iter()
+                    .filter(|(text, _)| text == category)
+                    .min_by(|a, b| a.1.left().total_cmp(&b.1.left()))
+                    .unwrap()
+                    .1
+                    .center();
+                render(vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    render(vec![Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }]);
+                }
+                out = render(Vec::new());
+                let labels = painted_text(&out);
+                for action in ["Reset defaults", "Cancel", "Save and apply"] {
+                    let rect = labels.iter().find(|(text, _)| text == action).unwrap().1;
+                    assert!(
+                        rect.min.x >= 0.0
+                            && rect.max.x <= size.x
+                            && rect.min.y >= 0.0
+                            && rect.max.y <= size.y,
+                        "{category} at {size:?}: footer action {action} clipped: {rect:?}"
+                    );
+                }
+                let nav: Vec<_> = categories
+                    .iter()
+                    .map(|name| {
+                        labels
+                            .iter()
+                            .filter(|(text, _)| text == name)
+                            .min_by(|a, b| a.1.left().total_cmp(&b.1.left()))
+                            .unwrap()
+                            .1
+                    })
+                    .collect();
+                assert!(nav.windows(2).all(|pair| pair[0].bottom() < pair[1].top()));
+                assert!(
+                    nav.iter()
+                        .all(|rect| (rect.left() - nav[0].left()).abs() < 0.1),
+                    "Category icons must not disturb label alignment: {nav:?}"
+                );
+                for label in &nav {
+                    let icon = Rect::from_min_max(
+                        egui::pos2(label.left() - 19.0, label.center().y - 8.0),
+                        egui::pos2(label.left() - 3.0, label.center().y + 8.0),
+                    );
+                    assert!(
+                        out.shapes.iter().any(|s| {
+                            let bounds = s.shape.visual_bounding_rect();
+                            bounds.width() <= 16.0
+                                && bounds.height() <= 16.0
+                                && bounds.intersects(icon)
+                        }),
+                        "Each category needs a vector icon before its label"
+                    );
+                }
+
+                // Widget text in the main pane must not extend beyond the window.
+                for shape in &out.shapes {
+                    if let egui::epaint::Shape::Text(t) = &shape.shape {
+                        if t.pos.x > nav[0].right() + 12.0
+                            && t.pos.y > nav[0].top()
+                            && t.pos.y < size.y - 60.0
+                        {
+                            assert!(
+                                t.pos.x + t.galley.size().x <= size.x + 0.1,
+                                "{category}: control text exceeds window: {:?}",
+                                t.galley.job.text
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(app.preferences, saved);
+        assert_eq!(app.sessions[&terminal].process_id(), pid);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn settings_titles_stay_compact_and_window_cannot_be_collapsed() {
+    let (mut app, ctx, dir) = fixture();
+    let mut config = app.preferences.clone();
+    config.ui_font_size = 28.0;
+    app.accept_configuration(config, &ctx).unwrap();
+    let collapse_id = egui::Id::new(("settings", ctx.viewport_id())).with("collapsing");
+    let mut state =
+        egui::collapsing_header::CollapsingState::load_with_default_open(&ctx, collapse_id, false);
+    state.set_open(false);
+    state.store(&ctx);
+    app.action(Action::OpenSettings, &ctx);
+    frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    let out = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    let title = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t) if t.galley.job.text == "Settings" => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert!(title
+        .galley
+        .job
+        .sections
+        .iter()
+        .all(|s| s.format.font_id.size == 16.0));
+    let pos = title.pos + title.galley.size() / 2.0;
+    for _ in 0..2 {
+        click(&mut app, &ctx, pos);
+    }
+    let out = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    assert!(app.settings.is_some());
+    assert!(painted_text(&out)
+        .iter()
+        .any(|(text, _)| text == "Save and apply"));
+    assert!(
+        egui::collapsing_header::CollapsingState::load(&ctx, collapse_id)
+            .unwrap()
+            .is_open()
+    );
+    for shape in out.shapes {
+        if let egui::epaint::Shape::Text(t) = shape.shape {
+            if ["Settings", "Appearance", "Save and apply", "Cancel"]
+                .contains(&t.galley.job.text.as_str())
+            {
+                assert!(t
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .all(|s| s.format.font_id.size <= 16.0));
+            }
+        }
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn rename_workspace_dialog_has_compact_styled_controls_and_keeps_enter_escape_behavior() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    let mut config = app.preferences.clone();
+    config.ui_font_size = 28.0;
+    app.accept_configuration(config, &ctx).unwrap();
+    app.action(Action::RenameWorkspace, &ctx);
+    frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    let out = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    for (label, size) in [
+        ("Rename workspace", 16.0),
+        ("Name", 13.0),
+        ("Rename", 13.0),
+        ("Cancel", 13.0),
+    ] {
+        let text = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.job.text == label => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            text.galley
+                .job
+                .sections
+                .iter()
+                .all(|s| s.format.font_id.size == size),
+            "{label}"
+        );
+    }
+    let labels = painted_text(&out);
+    let rename = labels.iter().find(|(text, _)| text == "Rename").unwrap().1;
+    let cancel = labels.iter().find(|(text, _)| text == "Cancel").unwrap().1;
+    assert!(cancel.right() < rename.left());
+    app.dialog.as_mut().unwrap().name = "Project renamed".into();
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.manager.active().unwrap().name, "Project renamed");
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    app.action(Action::RenameWorkspace, &ctx);
+    app.dialog.as_mut().unwrap().name = "Discard this".into();
+    key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.manager.active().unwrap().name, "Project renamed");
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn rename_dialog_size_follows_content_instead_of_empty_available_height() {
+    for font_size in [14.0, 28.0] {
+        let (mut app, ctx, dir) = fixture();
+        let mut config = app.preferences.clone();
+        config.ui_font_size = font_size;
+        app.accept_configuration(config, &ctx).unwrap();
+        app.action(Action::RenameWorkspace, &ctx);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+        }
+        let rect = ctx
+            .memory(|memory| {
+                memory.area_rect(egui::Id::new(("workspace-dialog", ctx.viewport_id())))
+            })
+            .unwrap();
+        assert!(
+            rect.height() < 240.0,
+            "Rename must be content-sized, not a large empty window: {rect:?}"
+        );
+        assert!(
+            rect.width() < 440.0,
+            "Keep regular compact input width: {rect:?}"
+        );
+        let out = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+        let labels = painted_text(&out);
+        let name = labels.iter().find(|(t, _)| t == "Name").unwrap().1;
+        let rename = labels.iter().find(|(t, _)| t == "Rename").unwrap().1;
+        assert!(
+            rename.top() - name.bottom() < 100.0,
+            "No expanded empty gap before action row"
+        );
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn escape_cancels_every_modal_without_saving_or_closing_terminal_sessions() {
+    let (mut app, ctx, dir) = fixture();
+    let saved = app.preferences.clone();
+    let workspace = app.manager.active_workspace;
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    let name = app.manager.active().unwrap().name.clone();
+    for action in [
+        Action::NewWorkspace,
+        Action::RenameWorkspace,
+        Action::EditWorkspaceDescription,
+        Action::OpenSettings,
+        Action::CloseWorkspace,
+    ] {
+        app.action(action, &ctx);
+        if let Some(dialog) = &mut app.dialog {
+            dialog.name = "Unsaved draft".into();
+        }
+        if let Some(settings) = &mut app.settings {
+            settings.draft.font_size = 30.0;
+        }
+        frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+        let mut events = vec![Event::Key {
+            key: Key::Escape,
+            physical_key: Some(Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }];
+        app.capture_events(&mut events);
+        assert!(
+            app.terminal_events.is_empty(),
+            "Modal Escape must never enter the PTY route"
+        );
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+        assert!(!app.blocked(), "{action:?} must close with a single Escape");
+        assert_eq!(app.preferences, saved);
+        assert_eq!(app.manager.active_workspace, workspace);
+        assert_eq!(app.manager.active().unwrap().name, name);
+        assert_eq!(app.sessions[&terminal].process_id(), pid);
+    }
+    // If two dialogs are layered, only the topmost closes per keypress.
+    app.action(Action::RenameWorkspace, &ctx);
+    app.action(Action::OpenSettings, &ctx);
+    key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    assert!(app.settings.is_none() && app.dialog.is_some());
+    key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    assert!(!app.blocked());
+    let mut events = vec![Event::Key {
+        key: Key::Escape,
+        physical_key: Some(Key::Escape),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }];
+    app.capture_events(&mut events);
+    assert!(events.is_empty());
+    assert!(
+        app.terminal_events.iter().any(|e| matches!(
+            e,
+            Event::Key {
+                key: Key::Escape,
+                ..
+            }
+        )),
+        "Outside a modal Escape must still reach terminal applications"
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn split_shortcuts_and_hover_actions_inherit_live_parent_cwd_without_waiting_for_poll() {
+    for down in [false, true] {
+        for hover in [false, true] {
+            let (mut app, ctx, dir) = fixture();
+            let sub = dir.join("www html").join("proyecto-é");
+            std::fs::create_dir_all(&sub).unwrap();
+            let parent = app.active_pane().unwrap();
+            let original = app.active_terminal().unwrap();
+            let pid = app.sessions[&original].process_id();
+            let other = if hover {
+                app.action(Action::SplitRight, &ctx);
+                let other = app.active_pane().unwrap();
+                app.focus_pane(parent);
+                Some(other)
+            } else {
+                None
+            };
+            app.sessions
+                .get_mut(&original)
+                .unwrap()
+                .write(
+                    format!("cd '{}'; printf 'SPLIT_CWD_%s\\n' READY\r", sub.display()).as_bytes(),
+                )
+                .unwrap();
+            until(&mut app, |app| {
+                text(&app.sessions[&original]).contains("SPLIT_CWD_READY")
+            });
+            // Cached metadata intentionally remains stale while the regular poll is throttled.
+            assert_ne!(
+                app.manager
+                    .active()
+                    .unwrap()
+                    .active_pane()
+                    .unwrap()
+                    .active_tab()
+                    .unwrap()
+                    .directory,
+                sub.canonicalize().unwrap()
+            );
+            app.last_directory_refresh = Some(Instant::now());
+            if hover {
+                app.focus_pane(other.unwrap());
+                // An action in an unfocused parent's header must inherit that parent,
+                // not whichever terminal currently owns keyboard focus.
+                app.command(
+                    kiterm_ui::Command::PaneAction(
+                        parent,
+                        if down {
+                            Action::SplitDown
+                        } else {
+                            Action::SplitRight
+                        },
+                    ),
+                    &ctx,
+                );
+                app.reconcile(&ctx);
+            } else {
+                key(
+                    &mut app,
+                    &ctx,
+                    Key::D,
+                    if down {
+                        Modifiers {
+                            shift: true,
+                            ..cmd()
+                        }
+                    } else {
+                        cmd()
+                    },
+                );
+            }
+            let child = app.active_terminal().unwrap();
+            assert_ne!(child, original);
+            assert_eq!(app.sessions.len(), 2 + usize::from(hover));
+            assert_ne!(app.sessions[&child].process_id(), pid);
+            app.sessions
+                .get_mut(&child)
+                .unwrap()
+                .write(b"printf 'CHILD_CWD_%s\\n' READY; pwd\r")
+                .unwrap();
+            until(&mut app, |app| {
+                text(&app.sessions[&child])
+                    .contains(&sub.canonicalize().unwrap().display().to_string())
+            });
+            assert_eq!(
+                kiterm_platform::process_directory(app.sessions[&child].process_id().unwrap())
+                    .unwrap(),
+                sub.canonicalize().unwrap()
+            );
+            assert_eq!(app.sessions[&original].process_id(), pid);
+            assert_eq!(app.manager.active().unwrap().directory, dir);
+            drop(app);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
