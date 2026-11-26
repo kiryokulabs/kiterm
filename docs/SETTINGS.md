@@ -5,8 +5,34 @@ OpenSettings shortcut (Cmd+, by default). All sections operate on a staged draft
 **Save and apply** validates, atomically replaces `~/.config/kiterm/config.toml`,
 and updates every open window without restarting PTYs. **Cancel** discards unsaved
 changes; **Reset defaults** stages defaults, it does not save immediately.
+Escape cancels the topmost modal (including Settings), discarding its unsaved
+changes. New/rename/description and workspace-close confirmation also support
+Escape. With no modal open, Escape continues to reach the focused terminal.
 Errors stay in the settings window. Duplicate/invalid shortcuts disable saving.
 A successful save uses the existing three-second notification toast.
+
+## Presentation
+
+Settings uses a vertical category navigator with small monochrome vector icons
+(sun, text, panel, sliders, keyboard and code), aligned two-column forms and a
+scrollable content area (including the preview). Save/Cancel stay outside the
+scroll area, with the primary save action on the right. Controls share 30px
+heights, restrained 3px corners and consistent 13px proportional text; titles/
+headings are 16px and supporting notes 11px. The configured proportional UI font family is
+retained; terminal preview typography still reflects terminal font/spacing.
+The scoped dialog style does not change terminal, pane-header or sidebar sizes.
+Settings cannot collapse: no collapse arrow or title-bar double-click toggling,
+and previously collapsed state is reopened automatically. Workspace name dialogs
+use matching compact type, padding, 30px inputs and a right-aligned primary action;
+their action row is content-sized rather than consuming unused height. Autofocus,
+Enter to submit and Escape to cancel retain their existing semantics.
+Errors/warnings use the theme's semantic colors. Small desktop windows constrain
+the dialog size rather than allowing actions to fall below the viewport.
+
+The workspace sidebar no longer shows a redundant WORKSPACES heading. It uses
+padded full-width rows, a subtle active accent/hover state and a narrow active
+marker instead of circle glyphs. Long names ellipsize on one line; full details,
+creation/toggle controls, selection and workspace context menus are retained.
 
 ## Appearance
 

@@ -37,11 +37,16 @@ pub fn chrome(
             .default_width(config.sidebar_width)
             .max_width(500.0)
             .min_width(150.0)
-            .frame(egui::Frame::side_top_panel(&ctx.style()).fill(color(colors.sidebar)))
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .fill(color(colors.sidebar))
+                    .inner_margin(8.0)
+                    .stroke(egui::Stroke::new(1.0, color(colors.divider))),
+            )
             .show(ctx, |ui| {
                 ui.style_mut().override_font_id =
                     Some(egui::FontId::proportional(config.sidebar_font_size));
-                ui.add_space(12.0);
+                ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     if ui
                         .add(egui::Button::new(RichText::new("‹").weak()).frame(false))
@@ -50,49 +55,114 @@ pub fn chrome(
                     {
                         commands.push(Command::Action(Action::ToggleSidebar));
                     }
-                    ui.label(RichText::new("WORKSPACES").small().strong());
-                    if ui
-                        .add(egui::Button::new(RichText::new("+").weak()).frame(false))
-                        .on_hover_text("New workspace · ⌘N")
-                        .clicked()
-                    {
-                        commands.push(Command::Action(Action::NewWorkspace));
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new(RichText::new("+").weak()).frame(false))
+                            .on_hover_text("New workspace · ⌘N")
+                            .clicked()
+                        {
+                            commands.push(Command::Action(Action::NewWorkspace));
+                        }
+                    });
                 });
                 ui.add_space(8.0);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for (i, w) in manager.workspaces.iter().enumerate() {
-                        let active = manager.active_workspace == Some(w.id);
-                        let label = format!("{}  {}", if active { "●" } else { "○" }, w.name);
-                        let response = ui.selectable_label(active, label).on_hover_text(format!(
-                            "{}\n{}\n{} terminals · ⌘{}",
-                            w.directory.display(),
-                            w.description,
-                            w.panes.iter().map(|p| p.tabs.len()).sum::<usize>(),
-                            i + 1
-                        ));
-                        if response.clicked() {
-                            commands.push(Command::SelectWorkspace(w.id));
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (i, w) in manager.workspaces.iter().enumerate() {
+                            let active = manager.active_workspace == Some(w.id);
+                            let height = (config.sidebar_font_size + 16.0).max(
+                                if config.density == kiterm_config::Density::Comfortable {
+                                    40.0
+                                } else {
+                                    34.0
+                                },
+                            );
+                            let (row, response) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), height),
+                                egui::Sense::click(),
+                            );
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::SelectableLabel,
+                                    ui.is_enabled(),
+                                    active,
+                                    &w.name,
+                                )
+                            });
+                            if active || response.hovered() {
+                                ui.painter().rect_filled(
+                                    row,
+                                    3.0,
+                                    if active {
+                                        color(colors.accent).gamma_multiply(0.13)
+                                    } else {
+                                        color(colors.foreground).gamma_multiply(0.05)
+                                    },
+                                );
+                            }
+                            if active {
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_size(
+                                        row.min + egui::vec2(0.0, 7.0),
+                                        egui::vec2(2.0, row.height() - 14.0),
+                                    ),
+                                    0.0,
+                                    color(colors.accent),
+                                );
+                            }
+                            let text_color = color(if active {
+                                colors.foreground
+                            } else {
+                                colors.muted
+                            });
+                            let mut job = egui::text::LayoutJob::simple(
+                                w.name.clone(),
+                                egui::FontId::proportional(config.sidebar_font_size),
+                                text_color,
+                                (row.width() - 24.0).max(0.0),
+                            );
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
+                            job.wrap.overflow_character = Some('…');
+                            let galley = ui.painter().layout_job(job);
+                            let position = egui::pos2(
+                                row.left() + 12.0,
+                                row.center().y - galley.size().y / 2.0,
+                            );
+                            ui.painter()
+                                .with_clip_rect(row)
+                                .galley(position, galley, text_color);
+                            let response = response.on_hover_text(format!(
+                                "{}\n{}\n{} terminals · ⌘{}",
+                                w.directory.display(),
+                                w.description,
+                                w.panes.iter().map(|p| p.tabs.len()).sum::<usize>(),
+                                i + 1
+                            ));
+                            if response.clicked() {
+                                commands.push(Command::SelectWorkspace(w.id));
+                            }
+                            response.context_menu(|ui| {
+                                if ui.button("Rename").clicked() {
+                                    commands.push(Command::SelectWorkspace(w.id));
+                                    commands.push(Command::Action(Action::RenameWorkspace));
+                                    ui.close();
+                                }
+                                if ui.button("Edit description").clicked() {
+                                    commands.push(Command::SelectWorkspace(w.id));
+                                    commands
+                                        .push(Command::Action(Action::EditWorkspaceDescription));
+                                    ui.close();
+                                }
+                                if ui.button("Close workspace").clicked() {
+                                    commands.push(Command::SelectWorkspace(w.id));
+                                    commands.push(Command::Action(Action::CloseWorkspace));
+                                    ui.close();
+                                }
+                            });
                         }
-                        response.context_menu(|ui| {
-                            if ui.button("Rename").clicked() {
-                                commands.push(Command::SelectWorkspace(w.id));
-                                commands.push(Command::Action(Action::RenameWorkspace));
-                                ui.close();
-                            }
-                            if ui.button("Edit description").clicked() {
-                                commands.push(Command::SelectWorkspace(w.id));
-                                commands.push(Command::Action(Action::EditWorkspaceDescription));
-                                ui.close();
-                            }
-                            if ui.button("Close workspace").clicked() {
-                                commands.push(Command::SelectWorkspace(w.id));
-                                commands.push(Command::Action(Action::CloseWorkspace));
-                                ui.close();
-                            }
-                        });
-                    }
-                });
+                    });
             });
         if (panel.response.rect.width() - config.sidebar_width).abs() > 0.5 {
             commands.push(Command::SidebarWidth(panel.response.rect.width()));
@@ -629,6 +699,72 @@ mod toast_tests {
                 }
             }
         }
+    }
+    #[test]
+    fn workspace_sidebar_has_padded_rows_without_redundant_title_and_keeps_selection() {
+        let ctx = Context::default();
+        let mut manager = WorkspaceManager::default();
+        let first = manager.create("Project Alpha".into(), "/tmp".into());
+        let second = manager.create(
+            "Project Beta with a very long workspace name".into(),
+            "/tmp".into(),
+        );
+        manager.select(first);
+        let config = Config::default();
+        let colors = ThemeColors::default();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run(input(Vec::new()), |ctx| {
+            chrome(ctx, &manager, &config, &colors);
+        });
+        let labels: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert!(!labels.iter().any(|t| t.galley.job.text == "WORKSPACES"));
+        let a = labels
+            .iter()
+            .find(|t| t.galley.job.text == "Project Alpha")
+            .unwrap();
+        let b = labels
+            .iter()
+            .find(|t| t.galley.job.text.starts_with("Project Beta"))
+            .unwrap();
+        assert_eq!(a.pos.x, b.pos.x);
+        assert!(a.pos.x >= 20.0);
+        assert!(a.pos.y + a.galley.size().y + 10.0 < b.pos.y);
+        assert!(b.galley.elided);
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::epaint::Shape::Rect(r) if r.rect.width()==2.0 && r.fill==color(colors.accent))));
+        let pos = egui::pos2(100.0, b.pos.y + b.galley.size().y / 2.0);
+        let mut commands = Vec::new();
+        let _ = ctx.run(input(vec![egui::Event::PointerMoved(pos)]), |ctx| {
+            chrome(ctx, &manager, &config, &colors);
+        });
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                input(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]),
+                |ctx| commands.extend(chrome(ctx, &manager, &config, &colors)),
+            );
+        }
+        assert!(commands
+            .iter()
+            .any(|command| matches!(command,Command::SelectWorkspace(id) if *id==second)));
     }
     #[test]
     fn generic_messages_expire_at_three_seconds_and_can_be_replaced() {

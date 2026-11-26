@@ -1,4 +1,5 @@
 use super::*;
+use egui::AtomExt;
 use kiterm_config::{CursorShape, Density, ThemeColors};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,76 +74,270 @@ impl Settings {
             self.preview = Theme::System.colors(ctx.system_theme() != Some(egui::Theme::Light));
         }
         let old_section = self.section;
-        egui::Window::new("Settings")
-            .id(egui::Id::new(("settings", ctx.viewport_id())))
+        let sections = [
+            (Section::Appearance, "Appearance"),
+            (Section::Fonts, "Fonts"),
+            (Section::Interface, "Interface"),
+            (Section::Behavior, "Behavior"),
+            (Section::Shortcuts, "Shortcuts"),
+            (Section::Toml, "Advanced TOML"),
+        ];
+        let window_id = egui::Id::new(("settings", ctx.viewport_id()));
+        if let Some(mut state) =
+            egui::collapsing_header::CollapsingState::load(ctx, window_id.with("collapsing"))
+        {
+            state.set_open(true);
+            state.store(ctx);
+        }
+        egui::Window::new(egui::RichText::new("Settings").size(16.0))
+            .id(window_id)
+            .collapsible(false)
             .open(&mut open)
-            .default_size([780.0, 660.0])
-            .min_size([620.0, 420.0])
+            .default_size([820.0, 660.0])
+            .min_size([560.0, 360.0])
+            .max_size(
+                (ctx.screen_rect().size() - egui::vec2(48.0, 80.0)).max(egui::vec2(560.0, 360.0)),
+            )
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .inner_margin(16.0)
+                    .corner_radius(6.0),
+            )
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (section, name) in [
-                        (Section::Appearance, "Appearance"),
-                        (Section::Fonts, "Fonts"),
-                        (Section::Interface, "Interface"),
-                        (Section::Behavior, "Behavior"),
-                        (Section::Shortcuts, "Shortcuts"),
-                        (Section::Toml, "Advanced TOML"),
+                {
+                    let style = ui.style_mut();
+                    style.override_font_id = None;
+                    style.override_text_style = None;
+                    for (text_style, size) in [
+                        (egui::TextStyle::Body, 13.0),
+                        (egui::TextStyle::Button, 13.0),
+                        (egui::TextStyle::Small, 11.0),
+                        (egui::TextStyle::Heading, 16.0),
                     ] {
-                        ui.selectable_value(&mut self.section, section, name);
+                        style
+                            .text_styles
+                            .insert(text_style, egui::FontId::proportional(size));
                     }
-                });
-                if self.section != old_section {
-                    if old_section == Section::Toml {
-                        match Config::parse(&self.raw, &self.draft) {
-                            Ok(config) => {
-                                self.draft = config;
-                                self.error = None;
-                            }
-                            Err(e) => {
-                                self.error = Some(format!("{e:#}"));
-                                self.section = old_section;
-                            }
-                        }
-                    } else if self.section == Section::Toml {
-                        match toml::to_string_pretty(&self.draft) {
-                            Ok(raw) => self.raw = raw,
-                            Err(e) => self.error = Some(e.to_string()),
-                        }
-                    }
+                    style
+                        .text_styles
+                        .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.0));
+                    style.spacing.item_spacing = egui::vec2(12.0, 10.0);
+                    style.spacing.button_padding = egui::vec2(10.0, 6.0);
+                    style.spacing.interact_size.y = 30.0;
+                    style.spacing.text_edit_width = 200.0;
+                    style.spacing.slider_width = 140.0;
+                    style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(3);
+                    style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(3);
+                    style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(3);
                 }
-                ui.separator();
-                if matches!(self.section, Section::Appearance | Section::Fonts) {
-                    self.preview(ui);
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("settings-content")
-                    .max_height(
-                        (ui.available_height()
-                            - ui.text_style_height(&egui::TextStyle::Body) * 5.0
-                            - 32.0)
-                            .max(80.0),
-                    )
-                    .show(ui, |ui| match self.section {
-                        Section::Appearance => self.appearance(ui),
-                        Section::Fonts => self.fonts(ui),
-                        Section::Interface => self.interface(ui),
-                        Section::Behavior => self.behavior(ui),
-                        Section::Shortcuts => self.shortcuts(ui),
-                        Section::Toml => {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut self.raw)
-                                    .code_editor()
-                                    .desired_width(f32::INFINITY)
-                                    .desired_rows(18),
+                let body_height = (ui.available_height() - 84.0).max(180.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), body_height),
+                    egui::Layout::left_to_right(egui::Align::TOP),
+                    |ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(132.0, body_height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                for (section, name) in sections {
+                                    let icon_id = ui.id().with(("settings-category-icon", name));
+                                    let label_width =
+                                        132.0 - 20.0 - 14.0 - ui.spacing().icon_spacing;
+                                    let button = egui::Button::new((
+                                        egui::Atom::custom(icon_id, egui::vec2(14.0, 14.0)),
+                                        egui::RichText::new(name)
+                                            .atom_size(egui::vec2(
+                                                label_width,
+                                                ui.text_style_height(&egui::TextStyle::Button),
+                                            ))
+                                            .atom_max_width(label_width),
+                                    ))
+                                    .selected(self.section == section)
+                                    .min_size(egui::vec2(132.0, 34.0))
+                                    .frame(true)
+                                    .frame_when_inactive(self.section == section)
+                                    .atom_ui(ui);
+                                    if let Some(icon) = button.rect(icon_id) {
+                                        let painter = ui.painter();
+                                        let stroke = egui::Stroke::new(
+                                            1.0,
+                                            if self.section == section {
+                                                ui.visuals().strong_text_color()
+                                            } else {
+                                                ui.visuals().weak_text_color()
+                                            },
+                                        );
+                                        let point = |x, y| icon.min + egui::vec2(x, y);
+                                        match section {
+                                            Section::Appearance => {
+                                                painter.circle_stroke(icon.center(), 4.0, stroke);
+                                                for direction in [
+                                                    egui::vec2(-1.0, 0.0),
+                                                    egui::vec2(1.0, 0.0),
+                                                    egui::vec2(0.0, -1.0),
+                                                    egui::vec2(0.0, 1.0),
+                                                ] {
+                                                    painter.line_segment(
+                                                        [
+                                                            icon.center() + direction * 5.5,
+                                                            icon.center() + direction * 7.0,
+                                                        ],
+                                                        stroke,
+                                                    );
+                                                }
+                                            }
+                                            Section::Fonts => {
+                                                painter.line_segment(
+                                                    [point(2.0, 3.0), point(12.0, 3.0)],
+                                                    stroke,
+                                                );
+                                                painter.line_segment(
+                                                    [point(7.0, 3.0), point(7.0, 12.0)],
+                                                    stroke,
+                                                );
+                                                painter.line_segment(
+                                                    [point(4.0, 12.0), point(10.0, 12.0)],
+                                                    stroke,
+                                                );
+                                            }
+                                            Section::Interface => {
+                                                painter.rect_stroke(
+                                                    icon.shrink2(egui::vec2(1.0, 2.0)),
+                                                    1.0,
+                                                    stroke,
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                painter.line_segment(
+                                                    [point(5.0, 2.0), point(5.0, 12.0)],
+                                                    stroke,
+                                                );
+                                            }
+                                            Section::Behavior => {
+                                                for (y, x) in [(3.0, 5.0), (7.0, 9.0), (11.0, 5.0)]
+                                                {
+                                                    painter.line_segment(
+                                                        [point(1.0, y), point(13.0, y)],
+                                                        stroke,
+                                                    );
+                                                    painter.circle_filled(
+                                                        point(x, y),
+                                                        2.0,
+                                                        stroke.color,
+                                                    );
+                                                }
+                                            }
+                                            Section::Shortcuts => {
+                                                painter.rect_stroke(
+                                                    icon.shrink2(egui::vec2(0.0, 2.0)),
+                                                    2.0,
+                                                    stroke,
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                for x in [3.0, 7.0, 11.0] {
+                                                    painter.line_segment(
+                                                        [point(x, 5.0), point(x, 7.0)],
+                                                        stroke,
+                                                    );
+                                                }
+                                                painter.line_segment(
+                                                    [point(4.0, 10.0), point(10.0, 10.0)],
+                                                    stroke,
+                                                );
+                                            }
+                                            Section::Toml => {
+                                                painter.add(egui::Shape::line(
+                                                    vec![
+                                                        point(5.0, 3.0),
+                                                        point(1.0, 7.0),
+                                                        point(5.0, 11.0),
+                                                    ],
+                                                    stroke,
+                                                ));
+                                                painter.add(egui::Shape::line(
+                                                    vec![
+                                                        point(9.0, 3.0),
+                                                        point(13.0, 7.0),
+                                                        point(9.0, 11.0),
+                                                    ],
+                                                    stroke,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    if button.response.on_hover_text(name).clicked() {
+                                        self.section = section;
+                                    }
+                                }
+                            },
+                        );
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            if self.section != old_section {
+                                if old_section == Section::Toml {
+                                    match Config::parse(&self.raw, &self.draft) {
+                                        Ok(config) => {
+                                            self.draft = config;
+                                            self.error = None;
+                                        }
+                                        Err(e) => {
+                                            self.error = Some(format!("{e:#}"));
+                                            self.section = old_section;
+                                        }
+                                    }
+                                } else if self.section == Section::Toml {
+                                    match toml::to_string_pretty(&self.draft) {
+                                        Ok(raw) => self.raw = raw,
+                                        Err(e) => self.error = Some(e.to_string()),
+                                    }
+                                }
+                            }
+
+                            ui.heading(
+                                sections
+                                    .iter()
+                                    .find(|(section, _)| *section == self.section)
+                                    .map(|(_, name)| *name)
+                                    .unwrap_or("Settings"),
                             );
-                        }
-                    });
-                if let Err(e) = self.candidate() {
-                    ui.colored_label(Color32::LIGHT_RED, format!("{e:#}"));
-                }
-                if let Some(error) = &self.error {
-                    ui.colored_label(Color32::LIGHT_RED, error);
-                }
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("settings-content")
+                                .auto_shrink([false, false])
+                                .max_height((body_height - 40.0).max(120.0))
+                                .show(ui, |ui| {
+                                    if matches!(self.section, Section::Appearance | Section::Fonts)
+                                    {
+                                        self.preview(ui);
+                                    }
+                                    match self.section {
+                                        Section::Appearance => self.appearance(ui),
+                                        Section::Fonts => self.fonts(ui),
+                                        Section::Interface => self.interface(ui),
+                                        Section::Behavior => self.behavior(ui),
+                                        Section::Shortcuts => self.shortcuts(ui),
+                                        Section::Toml => {
+                                            ui.add(
+                                                egui::TextEdit::multiline(&mut self.raw)
+                                                    .code_editor()
+                                                    .desired_width(f32::INFINITY)
+                                                    .desired_rows(18),
+                                            );
+                                        }
+                                    }
+                                    if let Err(e) = self.candidate() {
+                                        ui.colored_label(
+                                            ui.visuals().error_fg_color,
+                                            format!("{e:#}"),
+                                        );
+                                    }
+                                    if let Some(error) = &self.error {
+                                        ui.colored_label(ui.visuals().error_fg_color, error);
+                                    }
+                                });
+                        });
+                    },
+                );
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button("Reset defaults").clicked() {
@@ -153,15 +348,19 @@ impl Settings {
                         }
                         self.error = None;
                     }
-                    result.close = ui.button("Cancel").clicked();
-                    result.save = ui
-                        .add_enabled(
-                            self.candidate().is_ok(),
-                            egui::Button::new("Save and apply"),
-                        )
-                        .clicked();
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        result.save = ui
+                            .add_enabled(
+                                self.candidate().is_ok(),
+                                egui::Button::new(egui::RichText::new("Save and apply").strong())
+                                    .fill(ui.visuals().selection.bg_fill),
+                            )
+                            .clicked();
+                        result.close = ui.button("Cancel").clicked();
+                    });
                 });
-                ui.small(
+                ui.weak(
                     "Changes are staged until saved. Existing terminal processes stay running.",
                 );
             });
@@ -184,47 +383,55 @@ impl Settings {
         result
     }
     fn appearance(&mut self, ui: &mut egui::Ui) {
-        egui::ComboBox::from_id_salt("theme-picker")
-            .width(260.0)
-            .selected_text(if self.draft.theme == Theme::Custom {
-                format!("Custom: {}", self.draft.custom_theme)
-            } else {
-                Theme::PRESETS
-                    .iter()
-                    .find(|(t, _)| *t == self.draft.theme)
-                    .map(|(_, n)| (*n).to_owned())
-                    .unwrap_or_else(|| "Theme".into())
-            })
-            .show_ui(ui, |ui| {
-                for (theme, name) in Theme::PRESETS {
-                    if ui
-                        .selectable_value(&mut self.draft.theme, theme, name)
-                        .clicked()
-                    {
-                        self.draft.colors = None;
-                    }
-                }
-                for name in &self.themes {
-                    if ui
-                        .selectable_label(
-                            self.draft.theme == Theme::Custom && self.draft.custom_theme == *name,
-                            format!("Custom: {name}"),
-                        )
-                        .clicked()
-                    {
-                        self.draft.theme = Theme::Custom;
-                        self.draft.custom_theme = name.clone();
-                        self.draft.colors = None;
-                    }
-                }
+        egui::Grid::new("appearance-fields")
+            .num_columns(2)
+            .spacing([20.0, 12.0])
+            .show(ui, |ui| {
+                ui.label("Theme");
+                egui::ComboBox::from_id_salt("theme-picker")
+                    .width(190.0)
+                    .truncate()
+                    .selected_text(if self.draft.theme == Theme::Custom {
+                        format!("Custom: {}", self.draft.custom_theme)
+                    } else {
+                        Theme::PRESETS
+                            .iter()
+                            .find(|(t, _)| *t == self.draft.theme)
+                            .map(|(_, n)| (*n).to_owned())
+                            .unwrap_or_else(|| "Theme".into())
+                    })
+                    .show_ui(ui, |ui| {
+                        for (theme, name) in Theme::PRESETS {
+                            if ui
+                                .selectable_value(&mut self.draft.theme, theme, name)
+                                .clicked()
+                            {
+                                self.draft.colors = None;
+                            }
+                        }
+                        for name in &self.themes {
+                            if ui
+                                .selectable_label(
+                                    self.draft.theme == Theme::Custom
+                                        && self.draft.custom_theme == *name,
+                                    format!("Custom: {name}"),
+                                )
+                                .clicked()
+                            {
+                                self.draft.theme = Theme::Custom;
+                                self.draft.custom_theme = name.clone();
+                                self.draft.colors = None;
+                            }
+                        }
+                    });
+                ui.end_row();
+                let mut percent = self.draft.background_opacity * 100.0;
+                ui.label("Terminal background opacity");
+                ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%"));
+                self.draft.background_opacity = percent / 100.0;
+                ui.end_row();
             });
-        let mut percent = self.draft.background_opacity * 100.0;
-        ui.add(
-            egui::Slider::new(&mut percent, 0.0..=100.0)
-                .text("Terminal background opacity")
-                .suffix("%"),
-        );
-        self.draft.background_opacity = percent / 100.0;
+        ui.add_space(8.0);
         ui.small("100% is opaque; 0% is transparent. Text and interface remain solid.");
         ui.small("Non-default application background colors stay opaque.");
         ui.small("Terminal colors and Powerlevel10k are independent; shell-defined truecolors are preserved.");
@@ -303,60 +510,92 @@ impl Settings {
         }
     }
     fn fonts(&mut self, ui: &mut egui::Ui) {
-        font_picker(
-            ui,
-            "Terminal font",
-            &mut self.draft.font_family,
-            &self.fonts,
-            &mut self.search,
-            false,
-        );
-        ui.add(egui::Slider::new(&mut self.draft.font_size, 8.0..=48.0).text("Terminal size"));
-        ui.add(
-            egui::Slider::new(&mut self.draft.line_spacing, 0.0..=24.0).text("Extra line spacing"),
-        );
-        ui.add(
-            egui::Slider::new(&mut self.draft.character_spacing, 0.0..=12.0)
-                .text("Extra character spacing"),
-        );
-        ui.separator();
-        font_picker(
-            ui,
-            "Interface font",
-            &mut self.draft.ui_font_family,
-            &self.fonts,
-            &mut self.search,
-            true,
-        );
-        ui.add(egui::Slider::new(&mut self.draft.ui_font_size, 8.0..=28.0).text("Interface size"));
+        egui::Grid::new("font-fields")
+            .num_columns(2)
+            .spacing([20.0, 12.0])
+            .show(ui, |ui| {
+                font_picker(
+                    ui,
+                    "Terminal font",
+                    &mut self.draft.font_family,
+                    &self.fonts,
+                    &mut self.search,
+                    false,
+                );
+                ui.end_row();
+                ui.label("Terminal size");
+                ui.add(egui::Slider::new(&mut self.draft.font_size, 8.0..=48.0));
+                ui.end_row();
+                ui.label("Extra line spacing");
+                ui.add(egui::Slider::new(&mut self.draft.line_spacing, 0.0..=24.0));
+                ui.end_row();
+                ui.label("Extra character spacing");
+                ui.add(egui::Slider::new(
+                    &mut self.draft.character_spacing,
+                    0.0..=12.0,
+                ));
+                ui.end_row();
+                font_picker(
+                    ui,
+                    "Interface font",
+                    &mut self.draft.ui_font_family,
+                    &self.fonts,
+                    &mut self.search,
+                    true,
+                );
+                ui.end_row();
+                ui.label("Interface size");
+                ui.add(egui::Slider::new(&mut self.draft.ui_font_size, 8.0..=28.0));
+                ui.end_row();
+            });
+        ui.add_space(8.0);
         ui.small("Sizes/spacing are logical pixels. Use a monospaced terminal font. Missing glyphs use the embedded Nerd Font.");
         ui.small("Interface font changes apply when saved. Ligatures are not enabled.");
     }
     fn interface(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.draft.sidebar_visible, "Show sidebar");
-        ui.add(
-            egui::Slider::new(&mut self.draft.sidebar_width, 150.0..=500.0).text("Sidebar width"),
-        );
-        ui.add(
-            egui::Slider::new(&mut self.draft.sidebar_font_size, 8.0..=28.0)
-                .text("Sidebar text size"),
-        );
-        ui.add(
-            egui::Slider::new(&mut self.draft.header_font_size, 8.0..=28.0)
-                .text("Pane header text size"),
-        );
-        ui.horizontal(|ui| {
-            ui.label("Density");
-            ui.selectable_value(&mut self.draft.density, Density::Compact, "Compact");
-            ui.selectable_value(&mut self.draft.density, Density::Comfortable, "Comfortable");
-        });
-        ui.add(
-            egui::Slider::new(&mut self.draft.terminal_padding, 0.0..=40.0)
-                .text("Terminal padding"),
-        );
-        ui.add(
-            egui::Slider::new(&mut self.draft.divider_width, 2.0..=16.0).text("Divider thickness"),
-        );
+        egui::Grid::new("interface-fields")
+            .num_columns(2)
+            .spacing([20.0, 12.0])
+            .show(ui, |ui| {
+                ui.label("Sidebar width");
+                ui.add(egui::Slider::new(
+                    &mut self.draft.sidebar_width,
+                    150.0..=500.0,
+                ));
+                ui.end_row();
+                ui.label("Sidebar text size");
+                ui.add(egui::Slider::new(
+                    &mut self.draft.sidebar_font_size,
+                    8.0..=28.0,
+                ));
+                ui.end_row();
+                ui.label("Pane header text size");
+                ui.add(egui::Slider::new(
+                    &mut self.draft.header_font_size,
+                    8.0..=28.0,
+                ));
+                ui.end_row();
+                ui.label("Density");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.draft.density, Density::Compact, "Compact");
+                    ui.selectable_value(
+                        &mut self.draft.density,
+                        Density::Comfortable,
+                        "Comfortable",
+                    );
+                });
+                ui.end_row();
+                ui.label("Terminal padding");
+                ui.add(egui::Slider::new(
+                    &mut self.draft.terminal_padding,
+                    0.0..=40.0,
+                ));
+                ui.end_row();
+                ui.label("Divider thickness");
+                ui.add(egui::Slider::new(&mut self.draft.divider_width, 2.0..=16.0));
+                ui.end_row();
+            });
         ui.checkbox(
             &mut self.draft.full_paths,
             "Show full paths in pane headers",
@@ -364,37 +603,56 @@ impl Settings {
         ui.small("Focused panes are indicated by their header, never a terminal border.");
     }
     fn behavior(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Default cursor");
-            for (shape, name) in [
-                (CursorShape::Block, "Block"),
-                (CursorShape::Beam, "Beam"),
-                (CursorShape::Underline, "Underline"),
-            ] {
-                ui.selectable_value(&mut self.draft.cursor_shape, shape, name);
-            }
-        });
+        egui::Grid::new("behavior-fields")
+            .num_columns(2)
+            .spacing([20.0, 12.0])
+            .show(ui, |ui| {
+                ui.label("Default cursor");
+                ui.horizontal(|ui| {
+                    for (shape, name) in [
+                        (CursorShape::Block, "Block"),
+                        (CursorShape::Beam, "Beam"),
+                        (CursorShape::Underline, "Underline"),
+                    ] {
+                        ui.selectable_value(&mut self.draft.cursor_shape, shape, name);
+                    }
+                });
+                ui.end_row();
+                ui.label("Scrollback lines");
+                ui.add(
+                    egui::DragValue::new(&mut self.draft.scrollback_lines)
+                        .range(0..=1_000_000)
+                        .speed(100),
+                );
+                ui.end_row();
+                ui.label("Scroll speed");
+                ui.add(egui::Slider::new(&mut self.draft.scroll_speed, 0.1..=10.0));
+                ui.end_row();
+                ui.label("Keyboard resize step");
+                ui.add(egui::Slider::new(
+                    &mut self.draft.pane_resize_step,
+                    1.0..=200.0,
+                ));
+                ui.end_row();
+            });
         ui.checkbox(&mut self.draft.cursor_blink, "Blink cursor");
         ui.small("Applications such as Vim can request their own cursor shape.");
-        ui.horizontal(|ui| {
-            ui.label("Scrollback lines");
-            ui.add(
-                egui::DragValue::new(&mut self.draft.scrollback_lines)
-                    .range(0..=1_000_000)
-                    .speed(100),
-            );
-        });
         ui.small("Reducing scrollback discards the oldest lines in existing terminals.");
-        ui.add(egui::Slider::new(&mut self.draft.scroll_speed, 0.1..=10.0).text("Scroll speed"));
-        ui.add(
-            egui::Slider::new(&mut self.draft.pane_resize_step, 1.0..=200.0)
-                .text("Keyboard resize step"),
-        );
+        ui.add_space(8.0);
         ui.label("Default shell (executable path)");
-        ui.text_edit_singleline(&mut self.draft.shell);
+        ui.add_sized(
+            [ui.available_width(), 30.0],
+            egui::TextEdit::singleline(&mut self.draft.shell),
+        );
         ui.label("Default working directory (absolute path)");
         let mut directory = self.draft.working_directory.display().to_string();
-        if ui.text_edit_singleline(&mut directory).changed() {
+        if ui
+            .add_sized(
+                [ui.available_width(), 30.0],
+                egui::TextEdit::singleline(&mut directory),
+            )
+            .changed()
+        {
             self.draft.working_directory = directory.into();
         }
         ui.small("Shell changes apply to new terminals. Workspace terminals inherit their workspace directory.");
@@ -404,7 +662,7 @@ impl Settings {
         );
         if !self.draft.confirm_workspace_close {
             ui.colored_label(
-                Color32::YELLOW,
+                ui.visuals().warn_fg_color,
                 "Closing a workspace will terminate all its sessions without asking.",
             );
         }
@@ -420,8 +678,14 @@ impl Settings {
         let mut remove = None;
         for (index, binding) in self.draft.keybindings.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut binding.shortcut).desired_width(180.0));
+                ui.add_sized(
+                    [150.0, 30.0],
+                    egui::TextEdit::singleline(&mut binding.shortcut)
+                        .font(egui::TextStyle::Monospace),
+                );
                 egui::ComboBox::from_id_salt(("binding", index))
+                    .width(170.0)
+                    .truncate()
                     .selected_text(format!("{:?}", binding.action))
                     .show_ui(ui, |ui| {
                         for action in &actions {
@@ -453,7 +717,7 @@ impl Settings {
         });
     }
     fn preview(&self, ui: &mut egui::Ui) {
-        ui.label("Preview");
+        ui.weak("Preview");
         let font = egui::FontId::new(
             self.draft.font_size,
             egui::FontFamily::Name("settings-preview".into()),
@@ -483,7 +747,17 @@ impl Settings {
                 painter.rect_filled(
                     tile,
                     0.0,
-                    Color32::from_gray(if (row + col) % 2 == 0 { 100 } else { 140 }),
+                    Color32::from_gray(if self.preview.dark {
+                        if (row + col) % 2 == 0 {
+                            55
+                        } else {
+                            65
+                        }
+                    } else if (row + col) % 2 == 0 {
+                        205
+                    } else {
+                        215
+                    }),
                 );
             }
         }
@@ -542,7 +816,13 @@ impl Settings {
                 cursor: self.preview.cursor.0,
             },
         );
-        ui.add_space(6.0);
+        painter.rect_stroke(
+            rect,
+            3.0,
+            egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+        ui.add_space(12.0);
     }
 }
 fn font_picker(
@@ -556,14 +836,18 @@ fn font_picker(
     ui.label(label);
     egui::ComboBox::from_id_salt(label)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .width(300.0)
+        .width(190.0)
+        .truncate()
         .selected_text(if value.is_empty() {
             "Default UI font"
         } else {
             value.as_str()
         })
         .show_ui(ui, |ui| {
-            ui.add(egui::TextEdit::singleline(search).hint_text("Search installed fonts"));
+            ui.add_sized(
+                [ui.available_width(), 30.0],
+                egui::TextEdit::singleline(search).hint_text("Search installed fonts"),
+            );
             if system
                 && ui
                     .selectable_value(value, String::new(), "Default UI font")
