@@ -120,8 +120,9 @@ The right half begins with battery/power (when a battery exists), connection typ
 and interface receive/send rates, followed by local IP and region/date/time.
 
 - **Battery/power:** wide example `BAT 76% AC`; compact `76%+` for external
-  power, `76%-` for battery power, `76%?` if supply is unknown. A 2px green progress
-  line below the battery text shows its real level, matching the metric tracks;
+  power, `76%-` for battery power, `76%?` if supply is unknown. A 2px progress
+  line below the battery text shows its real level, matching the metric tracks.
+  It is green above 50%, yellow from 20% through 50%, and red below 20%;
   unknown levels show only a faint track. Hover distinguishes
   charging, discharging, full and plugged-in/not-charging states. No battery means
   no battery field. On multiple system batteries, the first reported/sorted battery

@@ -160,10 +160,11 @@ fn draw_host(
                 let percent = battery
                     .percent
                     .filter(|p| p.is_finite() && (0.0..=100.0).contains(p));
-                let tint = if percent.is_some() {
-                    super::color(colors.ansi[2])
-                } else {
-                    ui.visuals().weak_text_color()
+                let tint = match percent {
+                    Some(level) if level > 50.0 => super::color(colors.ansi[2]),
+                    Some(level) if level >= 20.0 => super::color(colors.ansi[3]),
+                    Some(_) => super::color(colors.ansi[1]),
+                    None => ui.visuals().weak_text_color(),
                 };
                 let label = connection_status(sample, is_compact)
                     .split_whitespace()
@@ -592,9 +593,20 @@ mod tests {
     fn battery_progress_line_matches_percentage_in_full_and_compact_modes() {
         use kiterm_platform::metrics::{Battery, BatteryState, Connection, HostInfo};
         let colors = ThemeColors::default();
-        let tint = super::super::color(colors.ansi[2]);
         for width in [640.0, 1920.0] {
-            for percent in [Some(0.0), Some(76.0), Some(100.0), None, Some(f32::NAN)] {
+            for (percent, color_index) in [
+                (Some(0.0), 1),
+                (Some(19.9), 1),
+                (Some(20.0), 3),
+                (Some(27.0), 3),
+                (Some(50.0), 3),
+                (Some(50.1), 2),
+                (Some(76.0), 2),
+                (Some(100.0), 2),
+                (None, 2),
+                (Some(f32::NAN), 2),
+            ] {
+                let tint = super::super::color(colors.ansi[color_index]);
                 let sample = SystemSample {
                     host: HostInfo {
                         interface: Some("en0".into()),
