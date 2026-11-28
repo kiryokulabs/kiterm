@@ -5,7 +5,7 @@ fn main() {
         return;
     }
     use kiterm_platform::{SettingsMenu, SettingsMenuAction};
-    use objc2::MainThreadMarker;
+    use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
     use objc2_foundation::NSString;
     use std::{cell::Cell, rc::Rc};
@@ -13,6 +13,15 @@ fn main() {
     let mtm = MainThreadMarker::new().unwrap();
     kiterm_platform::set_application_name("Kiterm");
     let app = NSApplication::sharedApplication(mtm);
+    kiterm_platform::set_application_icon(include_bytes!("../../../assets/icon/kiterm.png"))
+        .unwrap();
+    assert!(app.applicationIconImage().unwrap().isValid());
+    let data =
+        objc2_foundation::NSData::with_bytes(include_bytes!("../../../assets/icon/kiterm.icns"));
+    let bundle_icon =
+        objc2_app_kit::NSImage::initWithData(objc2_app_kit::NSImage::alloc(), &data).unwrap();
+    assert!(bundle_icon.isValid(), "Bundled ICNS must decode in AppKit");
+
     let bar = NSMenu::new(mtm);
     let parent = NSMenuItem::new(mtm);
     let menu = NSMenu::new(mtm);

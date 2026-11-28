@@ -1,3 +1,5 @@
+pub mod ai_usage;
+pub mod git;
 mod menu;
 pub mod metrics;
 pub use menu::{SettingsMenu, SettingsMenuAction};
@@ -15,6 +17,26 @@ pub fn set_application_name(name: &str) {
         .setProcessName(&objc2_foundation::NSString::from_str(name));
     #[cfg(not(target_os = "macos"))]
     let _ = name;
+}
+/// Apply the Dock icon for both bundled and Cargo-launched macOS processes.
+pub fn set_application_icon(png: &[u8]) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{AnyThread, MainThreadMarker};
+        use objc2_app_kit::{NSApplication, NSImage};
+        use objc2_foundation::NSData;
+        let mtm = MainThreadMarker::new().context("Application icon requires the main thread")?;
+        let data = NSData::with_bytes(png);
+        let image =
+            NSImage::initWithData(NSImage::alloc(), &data).context("Decode application icon")?;
+        // SAFETY: AppKit is called on the main thread with a valid retained image.
+        unsafe {
+            NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = png; // Window icons on other platforms are handled by winit.
+    Ok(())
 }
 pub fn home() -> PathBuf {
     env::var_os("HOME")

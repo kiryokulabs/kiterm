@@ -29,6 +29,7 @@ fn main() {
     }
 }
 fn run() -> Result<()> {
+    sync_macos_app_bundle();
     let state_path = kiterm_platform::data_dir().join("state.json");
     // Never overwrite malformed or future-version state with defaults.
     let restored = kiterm_persistence::load(&state_path)?;
@@ -47,10 +48,15 @@ fn run() -> Result<()> {
         manager.create("Workspace 1".into(), preferences.working_directory.clone());
     }
     kiterm_platform::set_application_name("Kiterm");
+    let icon = Arc::new(
+        eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon/window.png"))
+            .context("Decode Kiterm window icon")?,
+    );
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_title("Kiterm")
+            .with_icon(icon.clone())
             .with_transparent(true)
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([640.0, 360.0]),
@@ -61,6 +67,11 @@ fn run() -> Result<()> {
         options,
         Box::new(move |cc| {
             let mut app = App::new(manager, preferences, state_path)?;
+            cc.egui_ctx
+                .data_mut(|data| data.insert_temp(egui::Id::new("kiterm-app-icon"), icon.clone()));
+            kiterm_platform::set_application_icon(include_bytes!(
+                "../../../assets/icon/kiterm.png"
+            ))?;
             app.apply_appearance(&cc.egui_ctx);
             app.reconcile(&cc.egui_ctx);
             let wake = cc.egui_ctx.clone();
@@ -74,6 +85,68 @@ fn run() -> Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+fn sync_macos_app_bundle() {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        if exe.file_name().and_then(|n| n.to_str()) != Some("kiterm-app") {
+            return;
+        }
+        let Some(profile_dir) = exe.parent() else {
+            return;
+        };
+        if !matches!(
+            profile_dir.file_name().and_then(|n| n.to_str()),
+            Some("release" | "debug")
+        ) {
+            return;
+        }
+        let Some(target_dir) = profile_dir.parent() else {
+            return;
+        };
+        let bundle = target_dir.join("Kiterm.app");
+        let macos_dir = bundle.join("Contents/MacOS");
+        let resources_dir = bundle.join("Contents/Resources");
+        if std::fs::create_dir_all(&macos_dir).is_err()
+            || std::fs::create_dir_all(&resources_dir).is_err()
+        {
+            return;
+        }
+        let bundled_bin = macos_dir.join("kiterm");
+        let _ = std::fs::remove_file(&bundled_bin);
+        if std::fs::copy(&exe, &bundled_bin).is_err() {
+            return;
+        }
+        let _ = std::fs::write(
+            resources_dir.join("Kiterm.icns"),
+            include_bytes!("../../../assets/icon/kiterm.icns"),
+        );
+        let plist = concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+            "<plist version=\"1.0\"><dict>\n",
+            "<key>CFBundleName</key><string>Kiterm</string>\n",
+            "<key>CFBundleDisplayName</key><string>Kiterm</string>\n",
+            "<key>CFBundleIdentifier</key><string>dev.kiterm.terminal</string>\n",
+            "<key>CFBundleExecutable</key><string>kiterm</string>\n",
+            "<key>CFBundleIconFile</key><string>Kiterm.icns</string>\n",
+            "<key>CFBundlePackageType</key><string>APPL</string>\n",
+            "<key>CFBundleShortVersionString</key><string>0.1.0</string>\n",
+            "<key>CFBundleVersion</key><string>1</string>\n",
+            "<key>LSMinimumSystemVersion</key><string>12.0</string>\n",
+            "<key>NSHighResolutionCapable</key><true/>\n",
+            "</dict></plist>\n"
+        );
+        let _ = std::fs::write(bundle.join("Contents/Info.plist"), plist);
+        let _ = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&bundle)
+            .output();
+    }
 }
 struct Dialog {
     workspace: Option<Uuid>,
@@ -120,6 +193,21 @@ struct App {
     closed_items: Vec<ClosedItem>,
     native_menu: Option<kiterm_platform::SettingsMenu>,
     menu_viewport: egui::ViewportId,
+    ai_panel_visible: bool,
+    ai_view: kiterm_ui::AiUsageView,
+    ai_snapshot: Arc<kiterm_platform::ai_usage::Snapshot>,
+    ai_monitor: Option<kiterm_platform::ai_usage::Monitor>,
+    ai_busy: bool,
+    ai_refresh_requested: bool,
+    last_ai_refresh: Option<std::time::Instant>,
+    git_panel_visible: bool,
+    git_view: kiterm_ui::GitPanelView,
+    git_snapshot: Arc<kiterm_platform::git::Snapshot>,
+    git_monitor: Option<kiterm_platform::git::Monitor>,
+    git_busy: bool,
+    git_refresh_requested: bool,
+    last_git_refresh: Option<std::time::Instant>,
+    last_git_query: Option<(PathBuf, i32)>,
     metrics_monitor: Option<kiterm_platform::metrics::SystemMonitor>,
     metric_history: Vec<kiterm_platform::metrics::SystemSample>,
 }
@@ -161,6 +249,21 @@ impl App {
             closed_items: Vec::new(),
             native_menu: None,
             menu_viewport: egui::ViewportId::ROOT,
+            ai_panel_visible: false,
+            ai_view: kiterm_ui::AiUsageView::default(),
+            ai_snapshot: Arc::default(),
+            ai_monitor: None,
+            ai_busy: false,
+            ai_refresh_requested: false,
+            last_ai_refresh: None,
+            git_panel_visible: false,
+            git_view: kiterm_ui::GitPanelView::default(),
+            git_snapshot: Arc::default(),
+            git_monitor: None,
+            git_busy: false,
+            git_refresh_requested: false,
+            last_git_refresh: None,
+            last_git_query: None,
             metrics_monitor: None,
             metric_history: Vec::new(),
         })
@@ -639,6 +742,17 @@ impl App {
     fn active_terminal(&self) -> Option<Uuid> {
         Some(self.manager.active()?.active_pane()?.active_tab)
     }
+    fn active_directory(&self) -> PathBuf {
+        self.manager
+            .active()
+            .and_then(|w| {
+                w.active_pane()
+                    .and_then(|p| p.active_tab())
+                    .map(|t| t.directory.clone())
+                    .or_else(|| Some(w.directory.clone()))
+            })
+            .unwrap_or_else(|| self.preferences.working_directory.clone())
+    }
     fn command(&mut self, command: kiterm_ui::Command, ctx: &egui::Context) {
         ctx.request_repaint();
         match command {
@@ -752,6 +866,16 @@ impl App {
         ctx.request_repaint();
         use Action::*;
         match action {
+            ToggleAiUsage => {
+                self.ai_panel_visible = !self.ai_panel_visible;
+            }
+            ToggleGitPanel => {
+                self.refresh_directories(ctx, true);
+                self.git_panel_visible = !self.git_panel_visible;
+                if self.git_panel_visible {
+                    self.git_refresh_requested = true;
+                }
+            }
             ReopenLastClosed => {
                 let result = self.reopen_last_closed(ctx);
                 self.report(result);
@@ -1407,6 +1531,36 @@ impl App {
             &compact_clock,
             &self.appearance,
         );
+        if self.ai_panel_visible {
+            let response = kiterm_ui::ai_usage_panel(
+                ctx,
+                &self.ai_snapshot,
+                self.ai_busy,
+                &mut self.ai_view,
+                &self.appearance,
+            );
+            if response.close {
+                self.ai_panel_visible = false;
+                ctx.request_repaint();
+            }
+            self.ai_refresh_requested |= response.refresh;
+        }
+        if self.git_panel_visible {
+            let current_dir = self.active_directory();
+            let response = kiterm_ui::git_panel(
+                ctx,
+                &current_dir,
+                &self.git_snapshot,
+                self.git_busy,
+                &mut self.git_view,
+                &self.appearance,
+            );
+            if response.close {
+                self.git_panel_visible = false;
+                ctx.request_repaint();
+            }
+            self.git_refresh_requested |= response.refresh;
+        }
         let blocked = self.blocked();
         for command in kiterm_ui::chrome(ctx, &self.manager, &self.preferences, &self.appearance) {
             if !blocked {
@@ -1759,6 +1913,36 @@ impl App {
         }
     }
 
+    fn poll_git_monitor(&mut self, ctx: &egui::Context) {
+        if self.git_panel_visible {
+            let current_dir = self.active_directory();
+            let query = (current_dir.clone(), self.git_view.year);
+            let query_changed = self.last_git_query.as_ref() != Some(&query);
+            let refresh = std::mem::take(&mut self.git_refresh_requested);
+            let due = self
+                .last_git_refresh
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(15));
+            if query_changed || refresh || due {
+                self.last_git_query = Some(query);
+                self.last_git_refresh = Some(std::time::Instant::now());
+                if self.git_monitor.is_none() {
+                    match kiterm_platform::git::Monitor::start() {
+                        Ok(monitor) => self.git_monitor = Some(monitor),
+                        Err(error) => self.report(Err(error.into())),
+                    }
+                }
+                if let Some(monitor) = &self.git_monitor {
+                    monitor.refresh(current_dir, self.git_view.year);
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        if let Some(monitor) = &self.git_monitor {
+            self.git_snapshot = monitor.snapshot();
+            self.git_busy = monitor.is_busy();
+        }
+    }
+
     fn draw_windows(&mut self, ctx: &egui::Context) {
         self.propagate_configuration(ctx);
         let mut requests = Vec::new();
@@ -1791,13 +1975,21 @@ impl App {
         }
         for (id, window) in &mut self.windows {
             window.metric_history.clone_from(&self.metric_history);
+            window.ai_snapshot = self.ai_snapshot.clone();
+            window.ai_busy = self.ai_busy;
+            window.poll_git_monitor(ctx);
             ctx.show_viewport_immediate(
                 *id,
-                egui::ViewportBuilder::default()
-                    .with_title("Kiterm")
-                    .with_transparent(true)
-                    .with_inner_size([1180.0, 760.0])
-                    .with_min_inner_size([640.0, 360.0]),
+                egui::ViewportBuilder {
+                    icon: ctx.data_mut(|data| {
+                        data.get_temp::<Arc<egui::IconData>>(egui::Id::new("kiterm-app-icon"))
+                    }),
+                    ..egui::ViewportBuilder::default()
+                }
+                .with_title("Kiterm")
+                .with_transparent(true)
+                .with_inner_size([1180.0, 760.0])
+                .with_min_inner_size([640.0, 360.0]),
                 |ctx, _| {
                     ctx.input_mut(|i| window.capture_events(&mut i.events));
                     window.draw(ctx);
@@ -1811,6 +2003,7 @@ impl App {
         let previous_count = self.windows.len();
         self.windows.retain_mut(|(_, window)| {
             if window.close_window {
+                window.git_monitor.take();
                 window.persist();
                 window.sessions.clear();
                 false
@@ -1876,6 +2069,35 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // A single lazy worker serves all windows; never scan private histories on startup.
+        let visible = (!self.root_hidden && self.ai_panel_visible)
+            || self.windows.iter().any(|(_, w)| w.ai_panel_visible);
+        let mut refresh = std::mem::take(&mut self.ai_refresh_requested);
+        for (_, window) in &mut self.windows {
+            refresh |= std::mem::take(&mut window.ai_refresh_requested);
+        }
+        let due = self
+            .last_ai_refresh
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60));
+        if visible && (due || refresh) {
+            self.last_ai_refresh = Some(std::time::Instant::now());
+            if self.ai_monitor.is_none() {
+                match kiterm_platform::ai_usage::Monitor::start() {
+                    Ok(monitor) => self.ai_monitor = Some(monitor),
+                    Err(error) => self.report(Err(error.into())),
+                }
+            }
+            if let Some(monitor) = &self.ai_monitor {
+                monitor.refresh();
+            }
+        }
+        if let Some(monitor) = &self.ai_monitor {
+            self.ai_snapshot = monitor.snapshot();
+            self.ai_busy = monitor.is_busy();
+        }
+        if visible {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if let Some(monitor) = &self.metrics_monitor {
             self.metric_history = monitor.samples();
         }
@@ -1893,15 +2115,19 @@ impl eframe::App for App {
             }
         }
         if !self.root_hidden {
+            self.poll_git_monitor(ctx);
             self.draw(ctx);
         }
         self.draw_windows(ctx);
     }
     fn on_exit(&mut self) {
+        self.ai_monitor.take();
+        self.git_monitor.take();
         self.metrics_monitor.take();
         self.persist();
         self.sessions.clear();
         for (_, window) in &mut self.windows {
+            window.git_monitor.take();
             window.persist();
             window.sessions.clear();
         }

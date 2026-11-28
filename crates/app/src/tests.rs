@@ -2204,3 +2204,148 @@ fn split_shortcuts_and_hover_actions_inherit_live_parent_cwd_without_waiting_for
         }
     }
 }
+
+#[test]
+fn application_icon_assets_decode_with_alpha_for_native_viewports() {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon/window.png"))
+        .unwrap();
+    assert_eq!((icon.width, icon.height), (256, 256));
+    assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+    assert!(icon.rgba.chunks_exact(4).any(|p| p[3] == 0));
+    assert!(icon
+        .rgba
+        .chunks_exact(4)
+        .any(|p| p[0] > 230 && p[1] > 230 && p[2] > 230 && p[3] == 255));
+    let data = include_bytes!("../../../assets/icon/kiterm.icns");
+    assert_eq!(&data[..4], b"icns");
+    assert_eq!(
+        u32::from_be_bytes(data[4..8].try_into().unwrap()) as usize,
+        data.len()
+    );
+}
+
+#[test]
+fn ai_usage_shortcut_is_non_modal_and_preserves_independent_sessions() {
+    let (mut app, ctx, dir) = fixture();
+    app.action(Action::SplitRight, &ctx);
+    let first = app.active_terminal().unwrap();
+    let pids: HashMap<_, _> = app
+        .sessions
+        .iter()
+        .map(|(id, s)| (*id, s.process_id()))
+        .collect();
+    frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    let height = app.content_bounds.height;
+    assert!(!app.ai_panel_visible);
+    assert!(app.ai_monitor.is_none());
+    key(&mut app, &ctx, Key::J, cmd());
+    assert!(app.ai_panel_visible);
+    assert!(!app.blocked());
+    assert!(app.content_bounds.height < height);
+    let out = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    assert!(painted_text(&out).iter().any(|(s, _)| s == "AI usage"));
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("printf 'AI_PANEL_%s\\n' ALIVE".into())],
+        Modifiers::NONE,
+    );
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    until(&mut app, |app| {
+        text(&app.sessions[&first]).contains("AI_PANEL_ALIVE")
+    });
+    app.manager.create("B".into(), dir.clone());
+    app.reconcile(&ctx);
+    app.action(Action::SelectWorkspace(1), &ctx);
+    for (id, pid) in &pids {
+        assert_eq!(app.sessions[id].process_id(), *pid);
+    }
+    key(&mut app, &ctx, Key::J, cmd());
+    assert!(!app.ai_panel_visible);
+    assert_eq!(app.content_bounds.height, height);
+    assert!(
+        app.ai_monitor.is_none(),
+        "Headless rendering must not read real user histories"
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "Explicit read-only user history scan plus headless dashboard layout with real metrics"]
+fn live_ai_dashboard_renders_collected_usage() {
+    let monitor = kiterm_platform::ai_usage::Monitor::start().unwrap();
+    monitor.refresh();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let snapshot = loop {
+        let snapshot = monitor.snapshot();
+        if snapshot.collected_at.is_some() {
+            break snapshot;
+        }
+        assert!(Instant::now() < deadline, "Local AI scan did not finish");
+        thread::sleep(Duration::from_millis(50));
+    };
+    let (mut app, ctx, dir) = fixture();
+    app.ai_snapshot = snapshot;
+    app.ai_panel_visible = true;
+    let start = Instant::now();
+    for _ in 0..3 {
+        frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    }
+    eprintln!(
+        "Three populated headless dashboard frames: {:?}",
+        start.elapsed()
+    );
+    assert!(app.content_bounds.height > 0.0);
+    assert_eq!(
+        app.ai_snapshot.providers.len(),
+        kiterm_platform::ai_usage::Provider::ALL.len()
+    );
+    drop(app);
+    drop(monitor);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn git_panel_shortcut_detects_active_path_and_preserves_independent_sessions() {
+    let (mut app, ctx, dir) = fixture();
+    app.action(Action::SplitRight, &ctx);
+    let first = app.active_terminal().unwrap();
+    let pids: HashMap<_, _> = app
+        .sessions
+        .iter()
+        .map(|(id, s)| (*id, s.process_id()))
+        .collect();
+    frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    let height = app.content_bounds.height;
+    assert!(!app.git_panel_visible);
+    assert!(app.git_monitor.is_none());
+    key(&mut app, &ctx, Key::G, cmd());
+    assert!(app.git_panel_visible);
+    assert!(!app.blocked());
+    assert!(app.content_bounds.height < height);
+    let out = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
+    assert!(painted_text(&out).iter().any(|(s, _)| s == "Git activity"));
+    assert_eq!(
+        app.active_directory().canonicalize().unwrap(),
+        dir.canonicalize().unwrap()
+    );
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("printf 'GIT_PANEL_%s\\n' ALIVE".into())],
+        Modifiers::NONE,
+    );
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    until(&mut app, |app| {
+        text(&app.sessions[&first]).contains("GIT_PANEL_ALIVE")
+    });
+    for (id, pid) in &pids {
+        assert_eq!(app.sessions[id].process_id(), *pid);
+    }
+    key(&mut app, &ctx, Key::G, cmd());
+    assert!(!app.git_panel_visible);
+    assert_eq!(app.content_bounds.height, height);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
