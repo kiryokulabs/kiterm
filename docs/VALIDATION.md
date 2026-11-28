@@ -187,3 +187,57 @@ actions, including a nonfocused source pane; parent PID remains unchanged.
 Linux uses the native /proc/<pid>/cwd link for the same lookup contract, but actual
 Linux runtime/cross-build was not performed here. Denied lookups keep last-known
 metadata; missing/unusable spawn directories still report the existing error.
+
+### 気 application icon
+
+111 workspace tests passed, 6 opt-in ignored; strict Clippy, check, fmt and release
+passed. PNG alpha/dimensions and ICNS header tests passed. The opt-in main-thread
+AppKit test decoded both PNG/ICNS and assigned the application icon; menu tests
+still pass. Bundle script completed, plist lint and strict ad-hoc signature checks
+passed, and the installed icon matches the committed resource.
+
+Standalone release smoke runs until Ctrl+C with existing XPC warnings. Bundled
+binary exited status 1; LaunchServices returned -10827/kLSNoExecutableErr despite
+the executable existing. No successful Finder launch/Dock visual acceptance is
+claimed. Linux/Wayland icon display remains untested. See assets/icon/README.md.
+
+### User confirmation: Finder launch (2026-11-27)
+
+The user reports that Kiterm.app opens successfully from Finder in their normal
+macOS session. The previous -10827/kLSNoExecutableErr was observed only in the
+automated environment; its cause was not isolated and is NOT a confirmed product
+launch defect. This user confirmation supersedes the pending Finder check for
+their local machine, not fresh-machine/download/Gatekeeper release acceptance.
+
+Read-only distribution audit: current .app is thin arm64, signed ad hoc without a
+TeamIdentifier/hardened-runtime flag; release signing/notarization pipeline is not
+implemented. Dependencies shown by otool are system frameworks/libraries. Bundle
+claims macOS 12 minimum; that version and Intel/Linux compatibility are unverified.
+
+### AI usage dashboard — 2026-11-27
+
+- Offline workspace suite: **127 passed, 0 failed, 8 opt-in ignored**.
+- Formatting, workspace check, strict all-target Clippy, release build and local
+  ad-hoc .app signature verification pass. Existing uncommitted icon/battery
+  changes were retained.
+- Explicit read-only user-history collector test passed: compatible Codex,
+  Claude Code and OpenCode records found; Copilot detected without persisted
+  usage events; Cursor local data found without verified active installation.
+  First debug scan ~18s; unchanged-file cache scan ~0.33s. No conversations,
+  credentials, paths or individual session identifiers printed.
+- Explicit populated-dashboard headless test passed with real local metrics:
+  three frames ~81ms in debug. This is not native GPU/frame-rate benchmarking.
+- Real PTY regression verifies Cmd+J show/hide, non-modal shell input, pane PIDs,
+  workspace switching and restoration of content height. Deterministic parser,
+  quota/dedup/cache/symlink/calendar/geometry/dispatcher tests pass.
+- An early pre-existing Linux battery fixture write returned EINVAL once; isolated
+  rerun and subsequent full workspace suites passed without modifying that test.
+- Python/non-TTY native bundle smoke aborted during macOS NSApplication process
+  registration (SIGABRT / _RegisterApplication), before AI collection. Direct
+  release launch under a PTY stayed alive until stopped and logged the existing
+  LaunchServices/XPC warnings. A later bundle-under-PTY attempt exited 1 without
+  diagnostics. These automation failures do not establish a Finder launch defect.
+- Manual desktop inspection of the AI panel, native Cmd+J and Linux execution
+  remain unverified here. See AI_USAGE.md for the local desktop checklist.
+- Current user TOML has an explicit customized shortcut list without Cmd+J.
+  It was not modified; add toggle_ai_usage in Settings → Shortcuts or TOML.

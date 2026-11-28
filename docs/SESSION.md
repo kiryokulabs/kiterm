@@ -1648,3 +1648,329 @@ Parent sessions stay alive; workspace root stays unchanged. README/PANE_TABS/
 VALIDATION docs updated. Linux reader implemented using std read_link; no Linux
 runtime or cross-build success is claimed. No native GUI manual acceptance claimed.
 Next step: user restarts with cargo run --release and tests their usual shell cd.
+
+---
+## Goal
+Color the battery progress line by charge level.
+
+## Instructions
+- >50% green; 20–50% inclusive yellow; <20% red. User's 27% must be yellow.
+
+## Accomplished
+- Replaced constant green with theme ANSI green/yellow/red threshold selection.
+- Kept percentage geometry, missing-value behavior and all other footer elements.
+- Expanded the existing compact/full progress test with 19.9, 20, 27, 50 and 50.1
+  boundary cases alongside 0/76/100/missing/NaN.
+- Engram tools unavailable; threshold preference recorded here.
+
+## Next Steps
+- Complete workspace tests, Clippy/release and update progress-line documentation.
+
+## Relevant Files
+- crates/ui/src/footer.rs — battery tint selection and existing test cases.
+
+### Final validation
+110 workspace tests passed, 6 opt-in ignored. Strict all-target Clippy, release,
+formatting and diff checks passed. Explicit 27%, 20% and 50% cases are yellow in
+both footer widths; invalid readings retain the unavailable track. STATUS_BAR
+threshold documentation updated. No native visual acceptance claimed; restart
+with cargo run --release to inspect the updated bar.
+
+---
+## Goal
+Use the Japanese 気 (U+6C17, ki) as Kiterm's application icon.
+
+## Instructions
+- User wants this exact character; preserve the sober monochrome direction.
+
+## Discoveries
+- winit's window icon does not set the macOS Dock icon; use native NSApplication
+  icon assignment for Cargo launches and CFBundleIconFile/ICNS for the .app.
+- Existing objc2/image dependencies support this; enable NSImage/NSData features,
+  no new package. Share decoded viewport icon through existing egui context data.
+- Native iconutil rejected the valid-size iconset in this environment; assembled
+  the standard PNG-backed ICNS container and verified decoding through AppKit.
+
+## Accomplished
+- Created SVG source, 1024px PNG, 256px window PNG and multiresolution ICNS showing
+  exact 気 on a dark minimal rounded tile; inspected the rendered PNG.
+- Wired root/additional native viewport icons and runtime macOS Dock icon.
+- Bundle script now installs Resources/Kiterm.icns and CFBundleIconFile.
+- PNG/alpha/header unit test passed; opt-in main-thread AppKit check decoded PNG
+  and ICNS and set the application icon, while existing menu assertions passed.
+- Engram tools unavailable; icon preference/decisions captured here.
+
+## Next Steps
+- Complete workspace suite/Clippy/release, build/validate .app and docs.
+
+## Relevant Files
+- assets/icon/ — SVG source and distributable icon variants.
+- crates/app/src/main.rs — shared native viewport/Dock icon setup.
+- crates/platform/src/lib.rs, Cargo.toml — isolated AppKit image assignment.
+- scripts/bundle-macos.sh — bundle icon resource/plist.
+- crates/app/src/tests.rs, crates/platform/tests/native_menu.rs — validation.
+
+### Final verification / handoff
+## Goal
+Deliver the 気 application icon for Cargo launches and the macOS bundle.
+
+## Instructions
+Use the exact Japanese character, sober monochrome styling, existing Rust stack.
+
+## Discoveries
+- Runtime macOS AppKit icon assignment and bundle CFBundleIconFile are separate.
+- Iconutil rejected the source iconset; the assembled PNG-backed ICNS decodes in
+  native AppKit. No new package/version is added; only existing crate features.
+
+## Accomplished
+- Source SVG and 1024/256 PNG + multiresolution ICNS created; visually inspected PNG.
+- Root/child viewport icon sharing and macOS Dock assignment implemented.
+- Bundle resource/plist integration complete; .app generated and strictly signed.
+- 111 workspace tests passed, 6 ignored; check/fmt/strict Clippy/release/diff passed.
+- Explicit native test decoded PNG/ICNS and set NSApplication icon; menu passed.
+- Standalone release smoke stayed alive, then stopped Ctrl+C (existing XPC warnings).
+- Engram tools unavailable; preference/discoveries persisted locally.
+
+## Next Steps
+- User restarts via cargo run --release to see the Dock icon.
+- Bundle launch is NOT validated: direct process exited 1, LaunchServices open gave
+  -10827/kLSNoExecutableErr despite a present executable and valid signature/plist.
+  Recheck Finder launch outside this restricted environment. No visual/native
+  Finder acceptance or Linux icon display success is claimed.
+
+## Relevant Files
+- assets/icon/{kiterm.svg,kiterm.png,window.png,kiterm.icns,README.md} — assets/notes.
+- crates/app/src/main.rs — decoded/shared window icon and native Dock initialization.
+- crates/platform/{Cargo.toml,src/lib.rs} — existing AppKit image features/function.
+- scripts/bundle-macos.sh — Resources/Kiterm.icns and CFBundleIconFile.
+- crates/app/src/tests.rs, crates/platform/tests/native_menu.rs — icon validation.
+- README.md, docs/{VALIDATION,SESSION}.md — validation/limits.
+
+---
+## Goal
+Clarify the earlier automated launch error and assess distribution readiness.
+
+## Instructions
+- User confirms Finder launch works; considers this the first stable version and
+  wants to distribute to more users. Advice requested, not publication/code work.
+
+## Discoveries
+- -10827/kLSNoExecutableErr was an automation observation, not a proven app defect;
+  user confirms successful normal Finder launch. Corrected active icon notes.
+- Current bundle is arm64-only, ad-hoc signed (no TeamIdentifier or hardened runtime).
+  No Developer ID/notarization pipeline exists. otool links only system libraries.
+- Bundle minimum is declared macOS 12 but old-version/Intel/Linux runtime not tested.
+- 111 regular tests passed previously; opt-in interactive/manual coverage remains
+  a separate acceptance gate. README still has historical stale distribution text.
+- Official Apple guidance: Developer ID + hardened runtime + notarization for a
+  normal outside-App-Store release; notarytool/stapler supported. GitHub Releases
+  supports downloadable binaries/release notes.
+
+## Accomplished
+- Read-only git/bundle/architecture/signature/dependency audit and primary-source
+  research. Recommended a controlled macOS arm64 beta before broad stable release.
+- Proposed signed/notarized DMG on GitHub Releases, clean-user/download testing,
+  licensing notices, versioning/checksums and later release automation.
+- Updated factual Finder validation docs only. No release uploaded or signing done.
+- Engram tools unavailable; user correction/distribution interest persisted here.
+
+## Next Steps
+- If authorized, prepare release tooling/checklist, establish minimum supported
+  macOS/hardware, signing credentials and a small external tester cohort.
+
+## Relevant Files
+- assets/icon/README.md, docs/VALIDATION.md — corrected Finder observation.
+- scripts/bundle-macos.sh — currently local ad-hoc bundle, not production signing.
+- target/Kiterm.app — inspected current artifact, no modification.
+
+## AI usage panel — session recovery
+Goal: Cmd+J toggles a full-width non-modal AI usage panel above the metrics footer, with local provider/model metrics and a yearly activity heatmap. No implementation changes yet. Inspected Codex JSONL (new token_usage_record and older cumulative token_count), Claude assistant usage, OpenCode legacy JSON and modern SQLite message table, Copilot CLI events. Cursor account quotas are not reliably available locally. Must distinguish recorded token share from subscription quota, avoid double counting caches/reasoning/duplicate responses, and never access credentials or transmit conversations. Plan: background lazy local-only collection, existing platform/UI/app crates, central configurable action and old-default migration; no new third-party crates. Preserve existing uncommitted changes. Pending optional user question about local-only versus official APIs; default local-only. Engram tools unavailable; using this recovery note.
+
+## Goal
+Implement the global Cmd+J AI usage panel above the system footer, with actual
+local provider/model metrics and a yearly contribution heatmap.
+
+## Instructions
+- Non-modal, full application width, independent of panes.
+- Detect Codex, Claude Code, OpenCode, GitHub Copilot and Cursor; report trustworthy
+  detailed usage, percentages and charts. Preserve existing functionality.
+- Optional API/privacy question unanswered; implementation defaults to local-only.
+- Preserve explicit customized shortcuts and do not modify user HOME files.
+
+## Discoveries
+- Codex uses new per-response token_usage_record as well as old cumulative
+  token_count; repeated cumulative snapshots must not be summed.
+- Claude assistant message IDs repeat across streaming records; synthetic errors
+  have no real usage. Claude/OpenCode cache conventions differ from Codex.
+- OpenCode has a current SQLite message ledger as well as migrated legacy JSON.
+  Prefer DB, query allowlisted metric columns read-only, never auth tables.
+- Copilot SDK usage events can be ephemeral; Cursor has no supported local
+  account-usage adapter here. Installation/data evidence is not account quota.
+- Local share and historical quota snapshots must be explicitly distinguished.
+- User's custom TOML changes sidebar shortcut and lacks new Cmd+J; deliberately
+  not overwritten. User needs to add toggle_ai_usage through Settings or TOML.
+- Engram tools are unavailable; recording session continuity here.
+
+## Accomplished
+- Added platform local collector, bounded cancellable JSONL parsers, file-metadata
+  cache, response deduplication and optional system SQLite adapter; no new packages,
+  CLI execution, credentials, external requests or persisted conversation copies.
+- Lazy request-driven worker shared across windows, refreshing every 60 seconds
+  while any panel is visible. No scans during default application startup.
+- Added configurable ToggleAiUsage/Cmd+J, exact old saved-default migration and
+  regression tests preserving custom bindings and normal/control-J.
+- Added resizable full-width bottom panel above existing footer, provider/source
+  status, tokens/cache/reasoning/sessions/records, local-share bars, historical
+  Codex quotas, model/backend/reported-cost details, daily bars and yearly heatmap.
+- Tests: 127 passed, 8 opt-in ignored; both explicit local collector and populated
+  headless dashboard tests passed. Real PTY input/session preservation tested.
+- Formatting/check/strict Clippy/release/ad-hoc .app verification passed.
+- Native non-TTY automation aborted during NSApplication registration; PTY launch
+  stayed alive with existing XPC warnings. A subsequent bundle-under-PTY attempt
+  exited 1 without diagnostics. No native manual visual success claimed.
+
+## Next Steps
+- Add Cmd+J → toggle_ai_usage to user's explicit custom shortcut list.
+- Manually inspect the panel, native shortcut, scrolling, resize and secondary
+  windows on desktop; Linux runtime validation remains pending.
+- If requested later, research authenticated official quota APIs separately;
+  do not scrape auth files or manufacture billing percentages.
+
+## Relevant Files
+- crates/platform/src/ai_usage/{mod,parsers,sqlite}.rs — local discovery/metrics/worker.
+- crates/ui/src/ai_usage.rs — non-modal dashboard and annual contribution heatmap.
+- crates/app/src/main.rs, tests.rs — global panel/action/shared monitor, PTY tests.
+- crates/keybindings/src/lib.rs, crates/config/src/lib.rs — action/default migration.
+- crates/platform/Cargo.toml, crates/ui/Cargo.toml, Cargo.lock — reused existing deps.
+- docs/AI_USAGE.md, config.example.toml, README.md — sources/privacy/configuration.
+- docs/VALIDATION.md — exact test results and native-automation caveats.
+- target/Kiterm.app — rebuilt local ad-hoc bundle; not a signed public release.
+
+## AI dashboard layout — implementation notes
+- What: arranged activity/heatmap/daily chart and model table in two equal columns
+  at >=1160px available panel width, stacked below that; retained existing data.
+- Why: requested responsive organization and simpler provider summaries.
+- Where: crates/ui/src/ai_usage.rs.
+- Fixed: provider frames inherited the outer horizontal layout, causing labels
+  and bars to flow side by side/overlap. Explicit vertical card layout and 190px
+  bars now keep name/status above the meter. Removed quota/source detail text
+  from the cards as requested; collectors and other metrics are unchanged.
+- Tests: four focused AI UI tests pass, including 640/1000/1200/1600px layouts
+  and all five provider headers/status/bar non-overlap with long hidden notes.
+- Engram mem_save unavailable; persisting findings here.
+
+## Goal
+Reorganize the AI dashboard responsively and simplify provider cards.
+
+## Instructions
+Keep existing information/data, with heatmap and models side by side when space
+allows and vertically stacked in narrow windows. Provider summaries must contain
+only name, detection state and progress meter; remove other card text.
+
+## Discoveries
+- Card frames inherited the horizontal parent layout, causing text/meter overlap.
+- A 54-week heatmap requires 574px at the current minimum cell size; 1160px of
+  available content width accommodates two columns with normal spacing.
+
+## Accomplished
+- Changed only dashboard UI and its documentation/session notes.
+- Activity/heatmap/daily bars occupy the left column; selected-period models occupy
+  the right. Both retain their horizontal scrolling. Narrow layouts stack them.
+- Explicit vertical, 190px provider cards remove overlapping text; quota/source
+  explanations removed from cards, without modifying underlying collection.
+- Added deterministic geometry and non-overlap regressions at four window widths.
+- Format, workspace check, 129 tests (8 opt-in ignored), strict all-target Clippy,
+  release build and local target/Kiterm.app bundle rebuild all passed.
+- No shortcuts, provider collection, PTYs, workspaces or configuration changed.
+
+## Next Steps
+Inspect the updated panel in the desktop application; native visual inspection
+was not performed in this session.
+
+## Relevant Files
+- crates/ui/src/ai_usage.rs — responsive sections, compact cards and UI tests.
+- docs/AI_USAGE.md — current responsive/card behavior.
+- target/Kiterm.app — rebuilt local application.
+
+## Thin AI usage meters — change record
+What: set both provider and model progress bars to 12px height, with 9px embedded
+value text to avoid clipping, preserving values, colors, widths and layout.
+Why: user requested thinner bars because the current meters occupy too much space.
+Where: crates/ui/src/ai_usage.rs.
+Learned: egui ProgressBar clips its embedded text to the bar rectangle; reducing
+height alone cuts off labels. Added a geometry/text-fit regression, passing with
+the existing responsive and provider non-overlap tests. Engram tools unavailable.
+
+## Goal
+Make all AI dashboard progress bars thinner without changing their information.
+
+## Instructions
+Minimal style-only change; preserve existing features and layout.
+
+## Discoveries
+Embedded egui progress text is clipped to the bar bounds, so its size must fit.
+
+## Accomplished
+Provider and model meters now use 12px height and fitted 9px labels. Added a
+non-clipping geometry test. Workspace tests, format/check, strict Clippy and
+release/.app rebuild passed. No provider, shortcut or terminal behavior changed.
+
+## Next Steps
+Inspect the thinner meters in the desktop application; no manual visual test claimed.
+
+## Relevant Files
+- crates/ui/src/ai_usage.rs — thin meters and regression test.
+- docs/SESSION.md — change record and validation.
+- target/Kiterm.app — rebuilt local app.
+
+## Add Antigravity — implementation record
+What: added Antigravity as the sixth supported AI client, including automatic
+agy/antigravity executable, known macOS application and macOS/Linux data-directory
+checks, plus a theme-based meter color and six-provider UI tests.
+Why: user explicitly requested Codex, Claude Code, OpenCode, Copilot, Cursor and
+Antigravity in the panel.
+Where: crates/platform/src/ai_usage/mod.rs, crates/ui/src/ai_usage.rs,
+crates/app/src/tests.rs, docs/AI_USAGE.md.
+Learned: official current CLI is agy, normally ~/.local/bin/agy. Local inspection
+found ~/.antigravity and ~/.gemini/antigravity data, but no verified CLI/app in
+checked installation paths. These are not proof of an active installation.
+No compatible local usage reader was identified/implemented: detection only,
+no invented tokens, account quotas or heatmap events; no credential/conversation
+files or protobuf contents read. Unit fixtures verify no traversal of private
+Antigravity data. Existing unrelated git panel edits were preserved.
+Engram tools unavailable; recording the decision/discovery here.
+
+## Goal
+Add Antigravity to the existing AI dashboard alongside the five existing clients.
+
+## Instructions
+Use the existing collector/UI architecture, preserve custom shortcuts, thin bars
+and responsive columns, and do not invent usage or access credentials.
+
+## Discoveries
+The official CLI is agy, installed by default in ~/.local/bin; the older launcher
+is antigravity. The current machine has Antigravity local-data directories, but
+those do not prove an active installation. No compatible local usage reader was
+identified/implemented; binary conversation/configuration data was not parsed.
+
+## Accomplished
+- Added sixth Provider/ALL entry and display name.
+- Added CLI/macOS-app and macOS/Linux user-data evidence detection.
+- Added theme color; existing filters/cards automatically include all six clients.
+- Updated UI and opt-in app tests to derive expected counts from Provider::ALL.
+- Added three platform regressions for membership, executable/app discovery without
+  execution, and private-data isolation/unavailable metrics.
+- Workspace tests: 139 passed, 0 failed, 8 opt-in ignored. Format/check, strict
+  all-target Clippy, release and local target/Kiterm.app rebuild passed.
+- Preserved unrelated existing git feature edits and all other previous changes.
+
+## Next Steps
+Desktop visual inspection remains unperformed. A separate compatible local usage
+adapter would be needed to show Antigravity tokens, model history or quotas.
+
+## Relevant Files
+- crates/platform/src/ai_usage/mod.rs — sixth provider, detection, source note/tests.
+- crates/ui/src/ai_usage.rs — meter color and six-provider UI assertions.
+- crates/app/src/tests.rs — dynamic provider count in opt-in live UI test.
+- docs/AI_USAGE.md — detection-only support and official CLI reference.
+- target/Kiterm.app — rebuilt local app.

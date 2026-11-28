@@ -6,7 +6,7 @@ webview, external terminal UI, Swift, Electron, Tauri, Docker, or async runtime.
 
 **Pane-tab update:** every pane has its own path header and terminal tabs. Cmd+T
 opens a terminal in the focused pane; there is no global terminal tab bar or pane
-focus outline. Workspace tests (110), strict Clippy, checks and release build pass
+focus outline. Workspace tests (111), strict Clippy, checks and release build pass
 on macOS. See [pane-tab behavior and migration](docs/PANE_TABS.md); native visual
 acceptance still requires a local desktop check.
 
@@ -173,3 +173,13 @@ run on macOS; no bundle has been produced yet in the restricted environment.
   not implemented. Live directory headers poll once per second while the app is open.
 
 [Architecture and dependencies](docs/ARCHITECTURE.md)
+
+## AI usage panel
+
+**Cmd+J** toggles the global, resizable local AI usage dashboard above the footer:
+tool/model token metrics, usage shares, daily bars and a yearly contribution
+heatmap. Collection runs in the background without credentials or network calls.
+Supported histories and explicit quota/Cursor/Copilot limitations are documented
+in [AI_USAGE.md](docs/AI_USAGE.md). If you maintain a custom shortcut list, add
+Cmd+J → toggle_ai_usage in Settings → Shortcuts (or TOML) and save/reload;
+Kiterm deliberately does not overwrite your custom bindings.
