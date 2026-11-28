@@ -115,7 +115,11 @@ impl Config {
     /// Explicit TOML bindings still replace the entire list.
     pub fn upgrade_legacy_defaults(&mut self) {
         let defaults = kiterm_keybindings::defaults();
-        let mut previous = defaults.clone();
+        let mut before_git = defaults.clone();
+        before_git.retain(|binding| binding.action != kiterm_keybindings::Action::ToggleGitPanel);
+        let mut before_ai = before_git.clone();
+        before_ai.retain(|binding| binding.action != kiterm_keybindings::Action::ToggleAiUsage);
+        let mut previous = before_ai.clone();
         previous.retain(|binding| binding.action != kiterm_keybindings::Action::ReopenLastClosed);
         let previous_close_pane = previous.clone();
         previous.retain(|binding| binding.action != kiterm_keybindings::Action::ClosePane);
@@ -135,6 +139,8 @@ impl Config {
             || self.keybindings == previous
             || self.keybindings == previous_arrows
             || self.keybindings == previous_close_pane
+            || self.keybindings == before_ai
+            || self.keybindings == before_git
         {
             self.keybindings = defaults;
         }
@@ -335,6 +341,14 @@ mod migration_tests {
         c.upgrade_legacy_defaults();
         assert_eq!(c.keybindings, kiterm_keybindings::defaults());
         let mut previous = kiterm_keybindings::defaults();
+        previous.retain(|binding| binding.action != kiterm_keybindings::Action::ToggleGitPanel);
+        c.keybindings = previous.clone();
+        c.upgrade_legacy_defaults();
+        assert_eq!(c.keybindings, kiterm_keybindings::defaults());
+        previous.retain(|binding| binding.action != kiterm_keybindings::Action::ToggleAiUsage);
+        c.keybindings = previous.clone();
+        c.upgrade_legacy_defaults();
+        assert_eq!(c.keybindings, kiterm_keybindings::defaults());
         previous.retain(|binding| binding.action != kiterm_keybindings::Action::ReopenLastClosed);
         c.keybindings = previous.clone();
         c.upgrade_legacy_defaults();

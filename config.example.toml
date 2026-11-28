@@ -72,3 +72,16 @@ confirm_workspace_close = true
 # [[keybindings]]
 # shortcut = "Cmd+Shift+T"
 # action = "reopen_last_closed" # also accepts "reopenLastClosed"
+
+# AI usage panel above the footer (included in defaults). Custom shortcut lists
+# must include this entry; normal J / Ctrl+J remain terminal input.
+# [[keybindings]]
+# shortcut = "Cmd+J"
+# action = "toggle_ai_usage"
+
+# Git repository activity & heatmap panel for the focused terminal directory
+# (included in defaults). Custom shortcut lists must include this entry;
+# normal G / Ctrl+G remain terminal input.
+# [[keybindings]]
+# shortcut = "Cmd+G"
+# action = "toggle_git_panel" # also accepts "toggle_git" or "toggleGitPanel"

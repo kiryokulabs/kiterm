@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 pub enum Action {
     #[serde(alias = "openSettings")]
     OpenSettings,
+    #[serde(alias = "toggleAiUsage")]
+    ToggleAiUsage,
+    #[serde(alias = "toggleGitPanel", alias = "toggleGit", alias = "toggle_git")]
+    ToggleGitPanel,
     #[serde(alias = "reloadConfiguration")]
     ReloadConfiguration,
     #[serde(alias = "newWindow")]
@@ -116,7 +120,8 @@ impl Dispatcher {
                     "=" => key = Some(Key::Equals),
                     "-" => key = Some(Key::Minus),
                     other => {
-                        key = Key::from_name(other);
+                        key = Key::from_name(other)
+                            .or_else(|| Key::from_name(&other.to_ascii_uppercase()));
                         if key.is_none() {
                             bail!("Unknown shortcut key: {other}");
                         }
@@ -203,6 +208,8 @@ pub fn defaults() -> Vec<Binding> {
     bindings.extend(
         [
             ("Cmd+,", OpenSettings),
+            ("Cmd+J", ToggleAiUsage),
+            ("Cmd+G", ToggleGitPanel),
             ("Cmd+Shift+,", ReloadConfiguration),
             ("Cmd+Shift+N", NewWindow),
             ("Ctrl+Cmd+W", CloseWindow),
@@ -380,5 +387,77 @@ mod cmux_tests {
             None
         );
         assert!(Dispatcher::new(&[binding.clone(), binding]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod ai_tests {
+    use super::*;
+    #[test]
+    fn cmd_j_toggles_ai_without_claiming_normal_or_control_j() {
+        let d = Dispatcher::new(&defaults()).unwrap();
+        assert_eq!(
+            d.dispatch(
+                Key::J,
+                Modifiers {
+                    mac_cmd: true,
+                    command: true,
+                    ..Modifiers::NONE
+                }
+            ),
+            Some(Action::ToggleAiUsage)
+        );
+        assert_eq!(d.dispatch(Key::J, Modifiers::NONE), None);
+        assert_eq!(d.dispatch(Key::J, Modifiers::CTRL), None);
+        let binding = Binding {
+            shortcut: "Option+Cmd+J".into(),
+            action: Action::ToggleAiUsage,
+        };
+        let custom = Dispatcher::new(&[binding]).unwrap();
+        assert_eq!(
+            custom.dispatch(
+                Key::J,
+                Modifiers {
+                    mac_cmd: true,
+                    command: true,
+                    alt: true,
+                    ..Modifiers::NONE
+                }
+            ),
+            Some(Action::ToggleAiUsage)
+        );
+    }
+    #[test]
+    fn cmd_g_toggles_git_panel_without_claiming_normal_or_control_g() {
+        let d = Dispatcher::new(&defaults()).unwrap();
+        assert_eq!(
+            d.dispatch(
+                Key::G,
+                Modifiers {
+                    mac_cmd: true,
+                    command: true,
+                    ..Modifiers::NONE
+                }
+            ),
+            Some(Action::ToggleGitPanel)
+        );
+        assert_eq!(d.dispatch(Key::G, Modifiers::NONE), None);
+        assert_eq!(d.dispatch(Key::G, Modifiers::CTRL), None);
+        let binding = Binding {
+            shortcut: "Cmd+g".into(),
+            action: Action::ToggleGitPanel,
+        };
+        let lower = Dispatcher::new(&[binding]).unwrap();
+        assert_eq!(
+            lower.dispatch(
+                Key::G,
+                Modifiers {
+                    mac_cmd: true,
+                    command: true,
+                    ..Modifiers::NONE
+                }
+            ),
+            Some(Action::ToggleGitPanel)
+        );
     }
 }
