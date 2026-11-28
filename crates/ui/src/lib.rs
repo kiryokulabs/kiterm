@@ -1,5 +1,9 @@
+mod ai_usage;
+pub use ai_usage::{ai_usage_panel, AiUsageView};
 mod footer;
 pub use footer::{status_footer, FOOTER_HEIGHT};
+mod git_panel;
+pub use git_panel::{git_panel, GitPanelView};
 
 use egui::{AtomExt, Context, RichText};
 use kiterm_config::{Config, ThemeColors};
