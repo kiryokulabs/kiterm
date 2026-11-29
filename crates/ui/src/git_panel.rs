@@ -37,6 +37,10 @@ pub fn git_panel(
     view: &mut GitPanelView,
     colors: &ThemeColors,
 ) -> GitPanelResponse {
+    // Historical years always use their calendar year, never a rolling preset.
+    if view.year != Local::now().year() {
+        view.period = 0;
+    }
     let mut response = GitPanelResponse::default();
     let max_height = (ctx.screen_rect().height() * 0.65).max(100.0);
     egui::TopBottomPanel::bottom(egui::Id::new(("git-panel", ctx.viewport_id())))
@@ -135,16 +139,25 @@ pub fn git_panel(
                             view.only_me = true;
                         }
                         ui.separator();
+                        let current_year = Local::now().year();
                         for (days, label) in
                             [(1, "Today"), (7, "7 days"), (30, "30 days"), (0, "Year")]
                         {
-                            ui.selectable_value(&mut view.period, days, label);
+                            if ui
+                                .selectable_value(&mut view.period, days, label)
+                                .clicked()
+                                && days != 0
+                                && view.year != current_year
+                            {
+                                view.year = current_year;
+                                response.refresh = true;
+                            }
                         }
                     });
                     let today = Local::now().date_naive();
                     let year_start = NaiveDate::from_ymd_opt(view.year, 1, 1).unwrap_or(today);
                     let year_end = NaiveDate::from_ymd_opt(view.year, 12, 31).unwrap_or(today);
-                    let (start, end) = if view.period == 0 {
+                    let (start, end) = if view.period == 0 || view.year != today.year() {
                         (year_start, year_end.min(today))
                     } else {
                         (
@@ -218,6 +231,7 @@ pub fn git_panel(
                             ui.label(RichText::new("Activity").strong());
                             if ui.small_button("‹").clicked() {
                                 view.year = (view.year - 1).max(2000);
+                                view.period = 0;
                                 response.refresh = true;
                             }
                             ui.monospace(view.year.to_string());
@@ -229,6 +243,7 @@ pub fn git_panel(
                                 .clicked()
                             {
                                 view.year += 1;
+                                view.period = 0;
                                 response.refresh = true;
                             }
                             ui.selectable_value(&mut view.churn_heatmap, false, "Commits");
@@ -248,8 +263,16 @@ pub fn git_panel(
                                 );
                             });
                         ui.add_space(4.0);
-                        ui.label(RichText::new("Last 30 days · commits").small().weak());
-                        daily_chart(ui, today, &days, colors);
+                        let metric_name = if view.churn_heatmap {
+                            "lines changed"
+                        } else {
+                            "commits"
+                        };
+                        ui.label(
+                            RichText::new(format!("{start} – {end} · {metric_name}"))
+                                .small().weak(),
+                        );
+                        daily_chart(ui, start, end, &days, view.churn_heatmap, colors);
                     };
                     let metrics_section = |ui: &mut egui::Ui| {
                         ui.label(RichText::new("Contributors & commits · selected period").strong());
@@ -368,7 +391,7 @@ pub fn git_panel(
                     ui.add_space(8.0);
                     ui.weak("Read-only local Git metrics (--no-optional-locks). Tracks the active terminal directory automatically; large histories use bounded queries.");
                     if snapshot.truncated {
-                        ui.weak("Repository history was capped to recent commits for fast rendering. Line insertion/deletion stats cover the last 30 days.");
+                        ui.weak("Repository history was capped for fast rendering. Totals and line statistics may be incomplete for the selected period.");
                     }
                 });
         });
@@ -468,7 +491,7 @@ fn status_cards(
             ins_ratio,
             super::color(colors.ansi[2]),
             if churn_total == 0 {
-                "30-day diff window".into()
+                "No line changes in selected period".into()
             } else {
                 format!(
                     "+{} / -{} ({:.0}% +)",
@@ -639,30 +662,42 @@ fn heatmap(
 
 fn daily_chart(
     ui: &mut egui::Ui,
-    today: NaiveDate,
+    start: NaiveDate,
+    end: NaiveDate,
     days: &BTreeMap<NaiveDate, DayStats>,
+    churn_mode: bool,
     colors: &ThemeColors,
 ) {
-    let values: Vec<_> = (0..30)
-        .rev()
-        .filter_map(|n| today.checked_sub_days(Days::new(n)))
+    let metric = |v: &DayStats| -> u64 {
+        if churn_mode {
+            v.insertions + v.deletions
+        } else {
+            v.commits as u64
+        }
+    };
+    let values: Vec<_> = (0..=(end - start).num_days().max(-1))
+        .filter_map(|n| start.checked_add_days(Days::new(n as u64)))
         .map(|d| (d, days.get(&d).copied().unwrap_or_default()))
         .collect();
     let max = values
         .iter()
-        .map(|(_, v)| v.commits)
+        .map(|(_, v)| metric(v))
         .max()
         .unwrap_or(0)
         .max(1);
     let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
-    let step = area.width() / 30.0;
+    let step = area.width() / values.len().max(1) as f32;
     for (i, (day, stats)) in values.iter().enumerate() {
+        let value = metric(stats);
         let rect = Rect::from_min_max(
             Pos2::new(
                 area.left() + i as f32 * step,
-                area.bottom() - (stats.commits as f64 / max as f64) as f32 * area.height(),
+                area.bottom() - (value as f64 / max as f64) as f32 * area.height(),
             ),
-            Pos2::new(area.left() + (i + 1) as f32 * step - 2.0, area.bottom()),
+            Pos2::new(
+                area.left() + (i + 1) as f32 * step - (step * 0.2).min(2.0),
+                area.bottom(),
+            ),
         );
         ui.painter()
             .rect_filled(rect, 0.0, super::color(colors.accent));
@@ -772,6 +807,220 @@ mod tests {
             } else {
                 assert!(metrics.top() > activity.bottom() + 100.0);
             }
+        }
+    }
+    fn date_filter_frame(
+        ctx: &egui::Context,
+        view: &mut GitPanelView,
+        snapshot: &Snapshot,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, GitPanelResponse) {
+        let mut response = GitPanelResponse::default();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1200.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                let id = egui::Id::new(("git-panel", ctx.viewport_id()));
+                if let Some(mut state) = egui::containers::panel::PanelState::load(ctx, id) {
+                    state.rect.min.y = state.rect.max.y - 700.0;
+                    ctx.data_mut(|d| d.insert_persisted(id, state));
+                }
+                crate::status_footer(ctx, &[], "clock", "clock", &ThemeColors::default());
+                response = git_panel(
+                    ctx,
+                    Path::new("/tmp/repo"),
+                    snapshot,
+                    false,
+                    view,
+                    &ThemeColors::default(),
+                );
+            },
+        );
+        (output, response)
+    }
+    #[test]
+    fn switching_year_selects_year_and_rolling_presets_return_to_current_year() {
+        let ctx = egui::Context::default();
+        let snapshot = Snapshot::default();
+        let current_year = Local::now().year();
+        let mut view = GitPanelView::default();
+        let mut output = egui::FullOutput::default();
+        for _ in 0..3 {
+            output = date_filter_frame(&ctx, &mut view, &snapshot, vec![]).0;
+        }
+        let previous = text_rects(&output, "‹")[0].center();
+        for pressed in [true, false] {
+            date_filter_frame(
+                &ctx,
+                &mut view,
+                &snapshot,
+                vec![
+                    egui::Event::PointerMoved(previous),
+                    egui::Event::PointerButton {
+                        pos: previous,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(view.year, current_year - 1);
+        assert_eq!(view.period, 0);
+        let output = date_filter_frame(&ctx, &mut view, &snapshot, vec![]).0;
+        let today_button = text_rects(&output, "Today")[0].center();
+        for pressed in [true, false] {
+            date_filter_frame(
+                &ctx,
+                &mut view,
+                &snapshot,
+                vec![
+                    egui::Event::PointerMoved(today_button),
+                    egui::Event::PointerButton {
+                        pos: today_button,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(view.year, current_year);
+        assert_eq!(view.period, 1);
+        view.year = current_year - 1;
+        view.period = 30;
+        date_filter_frame(&ctx, &mut view, &snapshot, vec![]);
+        assert_eq!(
+            view.period, 0,
+            "Restored/programmatically selected past years also require Year"
+        );
+    }
+    #[test]
+    fn insertion_and_deletion_labels_follow_each_preset_and_previous_year() {
+        use chrono::TimeZone;
+        use kiterm_platform::git::CommitRecord;
+        let today = Local::now().date_naive();
+        let dates = [
+            today,
+            today.checked_sub_days(Days::new(3)).unwrap(),
+            today.checked_sub_days(Days::new(15)).unwrap(),
+            today.checked_sub_days(Days::new(45)).unwrap(),
+            NaiveDate::from_ymd_opt(today.year() - 1, 6, 15).unwrap(),
+        ];
+        let changes = [(2, 1), (20, 10), (200, 100), (300, 150), (700, 350)];
+        let snapshot = Snapshot {
+            repo_root: Some(PathBuf::from("/tmp/repo")),
+            year: today.year(),
+            collected_at: Some(Local::now()),
+            commits: dates
+                .into_iter()
+                .zip(changes)
+                .map(|(date, (insertions, deletions))| CommitRecord {
+                    hash: date.to_string(),
+                    date,
+                    timestamp: Local
+                        .with_ymd_and_hms(date.year(), date.month(), date.day(), 12, 0, 0)
+                        .single()
+                        .unwrap(),
+                    author: "Tester".into(),
+                    email: "tester@kiterm.test".into(),
+                    subject: "Change".into(),
+                    files_changed: 1,
+                    insertions,
+                    deletions,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        for (year, period) in [
+            (today.year(), 1),
+            (today.year(), 7),
+            (today.year(), 30),
+            (today.year(), 0),
+            (today.year() - 1, 30),
+        ] {
+            let ctx = egui::Context::default();
+            let mut view = GitPanelView {
+                year,
+                period,
+                ..Default::default()
+            };
+            let mut output = egui::FullOutput::default();
+            for _ in 0..3 {
+                output = date_filter_frame(&ctx, &mut view, &snapshot, vec![]).0;
+            }
+            let start = if view.period == 0 {
+                NaiveDate::from_ymd_opt(year, 1, 1).unwrap()
+            } else {
+                today
+                    .checked_sub_days(Days::new(u64::from(view.period - 1)))
+                    .unwrap()
+            };
+            let end = NaiveDate::from_ymd_opt(year, 12, 31).unwrap().min(today);
+            let selected: Vec<_> = dates
+                .into_iter()
+                .zip(changes)
+                .filter(|(d, _)| *d >= start && *d <= end)
+                .collect();
+            let insertions = selected.iter().map(|(_, v)| v.0).sum::<u64>();
+            let deletions = selected.iter().map(|(_, v)| v.1).sum::<u64>();
+            assert!(
+                !text_rects(&output, &format!("+{}", compact(insertions))).is_empty(),
+                "Insertions for {year}/{period}"
+            );
+            assert!(
+                !text_rects(&output, &format!("-{}", compact(deletions))).is_empty(),
+                "Deletions for {year}/{period}"
+            );
+            assert!(!text_rects(&output, &format!("{start} – {end} · commits")).is_empty());
+        }
+    }
+    #[test]
+    fn daily_line_chart_draws_only_the_selected_date_range() {
+        let start = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        for length in [1u64, 7, 30, 365] {
+            let end = start.checked_add_days(Days::new(length - 1)).unwrap();
+            let days = (0..length)
+                .map(|n| {
+                    (
+                        start.checked_add_days(Days::new(n)).unwrap(),
+                        DayStats {
+                            insertions: 2,
+                            deletions: 1,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
+            let colors = ThemeColors::default();
+            let ctx = egui::Context::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| daily_chart(ui, start, end, &days, true, &colors));
+                },
+            );
+            let bars: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(rect) if rect.fill == super::super::color(colors.accent) => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bars.len(), length as usize);
+            assert!(bars
+                .iter()
+                .all(|bar| bar.width() > 0.0 && bar.height() == 38.0));
         }
     }
 }

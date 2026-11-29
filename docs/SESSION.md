@@ -1974,3 +1974,63 @@ adapter would be needed to show Antigravity tokens, model history or quotas.
 - crates/app/src/tests.rs — dynamic provider count in opt-in live UI test.
 - docs/AI_USAGE.md — detection-only support and official CLI reference.
 - target/Kiterm.app — rebuilt local app.
+
+## Fix Git line history and date presets — implementation record
+What: verified/completed the pending full-window shortstat collection, aligned
+rendered aggregation timestamps with Git's committer-date filtering, made daily
+commit/line charts use the selected date range, and normalized historical years
+to Year. Removed stale "30-day diff window" and cap explanations.
+Why: user reported incorrect insertion/deletion totals and rolling presets for
+past years. The committed collector only populated line stats for the latest
+30 days/400 commits, while commit headers covered historical years.
+Where: crates/platform/src/git/mod.rs and crates/ui/src/git_panel.rs.
+Learned: Git date filtering and displayed dates must agree; %at is author time
+while --since/--until use committer time. The collector now uses %ct/local time.
+Line numbers are cumulative per-commit changes, not current repository LOC.
+Pre-existing uncommitted fixes (including app refresh behavior) were preserved.
+Tests: actual temporary Git repository with additions/deletions at 1/7/30-day
+boundaries and historical-year dates, plus differing author/committer dates,
+passes. UI tests verify preset totals, mouse year switching -> Year, rolling
+presets -> current year, and 1/7/30/365-day chart geometry.
+Engram mem_save unavailable; recording the completed bugfix here.
+
+## Goal
+Correct Git insertion/deletion history for date presets and historical years,
+defaulting to Year whenever another year is selected.
+
+## Instructions
+Keep existing UI and repository/session behavior. Preserve pre-existing working
+changes in app refresh and the partial Git history fix.
+
+## Discoveries
+The old committed implementation populated diffstats only for the latest 30 days
+and 400 commits. The daily chart also remained a fixed 30-day view. Author dates
+could disagree with Git's committer-date query boundaries.
+
+## Accomplished
+- Completed/verified collection of per-commit shortstat throughout the queried
+  year/window, retaining the pending 5,000-commit cap and partial-history warning.
+- Used committer timestamps consistently for queries, local dates and aggregation.
+- Historical years normalize to Year, including restored/programmatic state.
+  Arrow year changes set Year; rolling presets return to the current year.
+- Daily charts use the exact selected interval in commits or lines-changed mode,
+  with positive-width bars even for a complete year. Updated stale captions.
+- Added actual Git repository regressions spanning preset boundaries, previous
+  years, insertions/deletions and differing author/committer dates.
+- Added UI metric, year mouse interaction and daily chart geometry regressions.
+- Format/check, 143 tests (8 opt-in ignored), strict Clippy and release/.app rebuild
+  passed. No native visual acceptance claimed.
+
+## Next Steps
+Inspect the updated Git panel locally, switching presets and years. Very large
+queried histories remain capped and explicitly marked partial; totals describe
+cumulative committed line changes, not current repository line count.
+
+## Relevant Files
+- crates/platform/src/git/mod.rs — aligned dates, complete per-record diffstats/tests.
+- crates/ui/src/git_panel.rs — year/preset consistency, period charts and UI tests.
+- crates/app/src/main.rs — pre-existing refresh edits preserved, not changed here.
+- docs/SESSION.md — findings and validation.
+- target/Kiterm.app — rebuilt local application.
+
+Primary reference consulted: https://git-scm.com/docs/git-log (shortstat and %ct).

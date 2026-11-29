@@ -206,7 +206,6 @@ struct App {
     git_monitor: Option<kiterm_platform::git::Monitor>,
     git_busy: bool,
     git_refresh_requested: bool,
-    last_git_refresh: Option<std::time::Instant>,
     last_git_query: Option<(PathBuf, i32)>,
     metrics_monitor: Option<kiterm_platform::metrics::SystemMonitor>,
     metric_history: Vec<kiterm_platform::metrics::SystemSample>,
@@ -262,7 +261,6 @@ impl App {
             git_monitor: None,
             git_busy: false,
             git_refresh_requested: false,
-            last_git_refresh: None,
             last_git_query: None,
             metrics_monitor: None,
             metric_history: Vec::new(),
@@ -1919,12 +1917,8 @@ impl App {
             let query = (current_dir.clone(), self.git_view.year);
             let query_changed = self.last_git_query.as_ref() != Some(&query);
             let refresh = std::mem::take(&mut self.git_refresh_requested);
-            let due = self
-                .last_git_refresh
-                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(15));
-            if query_changed || refresh || due {
+            if query_changed || refresh {
                 self.last_git_query = Some(query);
-                self.last_git_refresh = Some(std::time::Instant::now());
                 if self.git_monitor.is_none() {
                     match kiterm_platform::git::Monitor::start() {
                         Ok(monitor) => self.git_monitor = Some(monitor),
@@ -1935,11 +1929,13 @@ impl App {
                     monitor.refresh(current_dir, self.git_view.year);
                 }
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         if let Some(monitor) = &self.git_monitor {
             self.git_snapshot = monitor.snapshot();
             self.git_busy = monitor.is_busy();
+            if self.git_busy {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
         }
     }
 

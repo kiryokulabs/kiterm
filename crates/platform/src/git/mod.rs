@@ -1,6 +1,6 @@
 //! Read-only, local Git repository activity and status collector.
 //! Runs off the UI thread with `--no-optional-locks` and bounded history queries.
-use chrono::{DateTime, Days, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -12,10 +12,8 @@ use std::{
     thread,
 };
 
-/// Maximum commit headers fetched for a single year/window scan so huge repositories stay fast.
-const MAX_LOG_COMMITS: usize = 10_000;
-/// Maximum recent commits scanned with `--shortstat` for line insertion/deletion metrics.
-const MAX_DIFFSTAT_COMMITS: usize = 400;
+/// Maximum commits fetched for a single year/window scan so large repositories stay fast.
+const MAX_LOG_COMMITS: usize = 5_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorktreeStatus {
@@ -433,9 +431,12 @@ pub fn collect(dir: &Path, year: i32, stop: &AtomicBool) -> Snapshot {
     let today = Local::now().date_naive();
     let year_start = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or(today);
     let year_end = NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or(today);
-    let recent_start = today.checked_sub_days(Days::new(35)).unwrap_or(today);
-    let since_date = year_start.min(recent_start);
-    let until_date = year_end.max(today);
+    let (since_date, until_date) = if year < today.year() {
+        (year_start, year_end)
+    } else {
+        let recent_start = today.checked_sub_days(Days::new(35)).unwrap_or(today);
+        (year_start.min(recent_start), year_end.max(today))
+    };
 
     let since_arg = format!("--since={since_date} 00:00:00");
     let until_arg = format!("--until={until_date} 23:59:59");
@@ -448,7 +449,10 @@ pub fn collect(dir: &Path, year: i32, stop: &AtomicBool) -> Snapshot {
             &since_arg,
             &until_arg,
             &max_arg,
-            "--format=%h%x1f%at%x1f%an%x1f%ae%x1f%s",
+            // Git --since/--until filter committer dates. Display and aggregate
+            // that same timestamp, including when authors' dates differ after a rebase.
+            "--format=COMMIT:%h%x1f%ct%x1f%an%x1f%ae%x1f%s",
+            "--shortstat",
         ],
     ) {
         let mut commits = parse_commit_log(&log_out);
@@ -457,37 +461,6 @@ pub fn collect(dir: &Path, year: i32, stop: &AtomicBool) -> Snapshot {
             snapshot.truncated = true;
         }
         snapshot.commits = commits;
-    }
-
-    if stop.load(Ordering::Relaxed) {
-        return snapshot;
-    }
-
-    // Populate file/line diff stats only for the recent 30-day window (bounded count)
-    // so large repositories never stall computing historical tree diffs.
-    let diff_since = format!(
-        "--since={} 00:00:00",
-        today.checked_sub_days(Days::new(30)).unwrap_or(today)
-    );
-    let diff_max = format!("--max-count={MAX_DIFFSTAT_COMMITS}");
-    if let Some(diff_out) = git_command(
-        &root,
-        &[
-            "log",
-            &diff_since,
-            &diff_max,
-            "--format=COMMIT:%h",
-            "--shortstat",
-        ],
-    ) {
-        let stats = parse_diffstat_log(&diff_out);
-        for commit in &mut snapshot.commits {
-            if let Some(&(files, ins, del)) = stats.get(&commit.hash) {
-                commit.files_changed = files;
-                commit.insertions = ins;
-                commit.deletions = del;
-            }
-        }
     }
 
     snapshot.collected_at = Some(Local::now());
@@ -544,57 +517,51 @@ fn parse_porcelain_v2_status(output: &str) -> WorktreeStatus {
 }
 
 fn parse_commit_log(output: &str) -> Vec<CommitRecord> {
-    let mut records = Vec::new();
-    for line in output.lines() {
-        let mut parts = line.splitn(5, '\x1f');
-        let (Some(hash), Some(ts_str), Some(author), Some(email), Some(subject)) = (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) else {
-            continue;
-        };
-        let Ok(secs) = ts_str.trim().parse::<i64>() else {
-            continue;
-        };
-        let Some(timestamp) = DateTime::from_timestamp(secs, 0).map(|t| t.with_timezone(&Local))
-        else {
-            continue;
-        };
-        records.push(CommitRecord {
-            hash: hash.trim().to_owned(),
-            date: timestamp.date_naive(),
-            timestamp,
-            author: author.trim().to_owned(),
-            email: email.trim().to_owned(),
-            subject: subject.trim().to_owned(),
-            files_changed: 0,
-            insertions: 0,
-            deletions: 0,
-        });
-    }
-    records
-}
-
-fn parse_diffstat_log(output: &str) -> HashMap<String, (u32, u64, u64)> {
-    let mut map = HashMap::new();
-    let mut current_hash: Option<String> = None;
+    let mut records: Vec<CommitRecord> = Vec::new();
     for line in output.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(hash) = trimmed.strip_prefix("COMMIT:") {
-            current_hash = Some(hash.trim().to_owned());
-        } else if let Some(stats) = parse_shortstat(trimmed) {
-            if let Some(hash) = current_hash.take() {
-                map.insert(hash, stats);
+        if let Some(rest) = trimmed.strip_prefix("COMMIT:") {
+            let mut parts = rest.splitn(5, '\x1f');
+            let (Some(hash), Some(ts_str), Some(author), Some(email), Some(subject)) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) else {
+                continue;
+            };
+            let Ok(secs) = ts_str.trim().parse::<i64>() else {
+                continue;
+            };
+            let Some(timestamp) =
+                DateTime::from_timestamp(secs, 0).map(|t| t.with_timezone(&Local))
+            else {
+                continue;
+            };
+            records.push(CommitRecord {
+                hash: hash.trim().to_owned(),
+                date: timestamp.date_naive(),
+                timestamp,
+                author: author.trim().to_owned(),
+                email: email.trim().to_owned(),
+                subject: subject.trim().to_owned(),
+                files_changed: 0,
+                insertions: 0,
+                deletions: 0,
+            });
+        } else if let Some((files, ins, del)) = parse_shortstat(trimmed) {
+            if let Some(last) = records.last_mut() {
+                last.files_changed = files;
+                last.insertions = ins;
+                last.deletions = del;
             }
         }
     }
-    map
+    records
 }
 
 fn parse_shortstat(line: &str) -> Option<(u32, u64, u64)> {
@@ -623,7 +590,6 @@ fn parse_shortstat(line: &str) -> Option<(u32, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
     use std::fs;
 
     #[test]
@@ -651,16 +617,31 @@ u UU N... 100644 100644 100644 100644 abc def ghi src/conflict.rs
         assert_eq!(status.untracked, 1);
         assert!(!status.is_clean());
 
-        let diff = "\
-COMMIT:a1b2c3d
+        let log = "\
+COMMIT:a1b2c3d\x1f1700000000\x1fAlice\x1falice@example.com\x1fAdd feature
  3 files changed, 120 insertions(+), 15 deletions(-)
 
-COMMIT:e4f5g6h
+COMMIT:e4f5g6h\x1f1699900000\x1fBob\x1fbob@example.com\x1fRemove old code
  1 file changed, 7 deletions(-)
 ";
-        let parsed = parse_diffstat_log(diff);
-        assert_eq!(parsed.get("a1b2c3d"), Some(&(3, 120, 15)));
-        assert_eq!(parsed.get("e4f5g6h"), Some(&(1, 0, 7)));
+        let parsed = parse_commit_log(log);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            (
+                parsed[0].files_changed,
+                parsed[0].insertions,
+                parsed[0].deletions
+            ),
+            (3, 120, 15)
+        );
+        assert_eq!(
+            (
+                parsed[1].files_changed,
+                parsed[1].insertions,
+                parsed[1].deletions
+            ),
+            (1, 0, 7)
+        );
     }
 
     #[test]
@@ -716,5 +697,149 @@ COMMIT:e4f5g6h
             }
         }
         let _ = fs::remove_dir_all(base);
+    }
+    #[test]
+    fn real_line_history_matches_date_presets_and_historical_years() {
+        use chrono::TimeZone;
+        let base = std::env::temp_dir().join(format!(
+            "kiterm-git-dates-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let git = |args: &[&str], author_date: Option<String>, commit_date: Option<String>| {
+            let mut command = Command::new(git_executable());
+            command
+                .arg("-C")
+                .arg(&base)
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args);
+            if let Some(date) = author_date {
+                command.env("GIT_AUTHOR_DATE", date);
+            }
+            if let Some(date) = commit_date {
+                command.env("GIT_COMMITTER_DATE", date);
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init"], None, None);
+        git(&["config", "user.name", "Kiterm Line Tester"], None, None);
+        git(&["config", "user.email", "lines@kiterm.test"], None, None);
+        let today = Local::now().date_naive();
+        let previous_year = today.year() - 1;
+        let timestamp = |date: NaiveDate| {
+            Local
+                .with_ymd_and_hms(date.year(), date.month(), date.day(), 12, 0, 0)
+                .single()
+                .unwrap()
+                .to_rfc3339()
+        };
+        let mut dates = vec![
+            NaiveDate::from_ymd_opt(previous_year, 6, 15).unwrap(),
+            NaiveDate::from_ymd_opt(previous_year, 12, 31).unwrap(),
+        ];
+        dates.extend(
+            [35, 30, 29, 7, 6, 1, 0].map(|n| today.checked_sub_days(Days::new(n)).unwrap()),
+        );
+        dates.sort();
+        let mut expected = Vec::new();
+        let mut before = 0u64;
+        for (index, date) in dates.into_iter().enumerate() {
+            let lines = if index % 2 == 0 { 2u64 } else { 5 };
+            let content = (0..lines)
+                .map(|n| format!("line {n}\n"))
+                .collect::<String>();
+            fs::write(base.join("history.txt"), content).unwrap();
+            git(&["add", "history.txt"], None, None);
+            git(
+                &["commit", "-m", &format!("Dated change {index}")],
+                Some(timestamp(date)),
+                Some(timestamp(date)),
+            );
+            expected.push((
+                date,
+                lines.saturating_sub(before),
+                before.saturating_sub(lines),
+            ));
+            before = lines;
+        }
+        // A rebased/cherry-picked commit can have an old author date but is
+        // selected by Git's committer date; aggregation must use the same date.
+        fs::write(base.join("rebase.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        git(&["add", "rebase.txt"], None, None);
+        git(
+            &["commit", "-m", "Different author and committer dates"],
+            Some(timestamp(
+                NaiveDate::from_ymd_opt(previous_year, 6, 15).unwrap(),
+            )),
+            Some(timestamp(today)),
+        );
+        expected.push((today, 4, 0));
+        let snapshot = collect(&base, today.year(), &AtomicBool::new(false));
+        for period in [1u64, 7, 30, 0] {
+            let start = if period == 0 {
+                NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap()
+            } else {
+                today.checked_sub_days(Days::new(period - 1)).unwrap()
+            };
+            let selected: Vec<_> = expected
+                .iter()
+                .filter(|(date, _, _)| *date >= start && *date <= today)
+                .collect();
+            let total = snapshot.totals(false, start, today);
+            assert_eq!(total.commits, selected.len(), "period {period}");
+            assert_eq!(
+                total.insertions,
+                selected.iter().map(|(_, ins, _)| *ins).sum::<u64>(),
+                "period {period}"
+            );
+            assert_eq!(
+                total.deletions,
+                selected.iter().map(|(_, _, del)| *del).sum::<u64>(),
+                "period {period}"
+            );
+            let contributors = snapshot.contributors(false, start, today);
+            assert_eq!(
+                contributors.iter().map(|c| c.insertions).sum::<u64>(),
+                total.insertions
+            );
+            assert_eq!(
+                contributors.iter().map(|c| c.deletions).sum::<u64>(),
+                total.deletions
+            );
+        }
+        let historical = collect(&base, previous_year, &AtomicBool::new(false));
+        let start = NaiveDate::from_ymd_opt(previous_year, 1, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(previous_year, 12, 31).unwrap();
+        let total = historical.totals(false, start, end);
+        let selected: Vec<_> = expected
+            .iter()
+            .filter(|(date, _, _)| date.year() == previous_year)
+            .collect();
+        assert_eq!(total.commits, selected.len());
+        assert_eq!(
+            total.insertions,
+            selected.iter().map(|(_, ins, _)| *ins).sum::<u64>()
+        );
+        assert_eq!(
+            total.deletions,
+            selected.iter().map(|(_, _, del)| *del).sum::<u64>()
+        );
+        assert!(historical
+            .commits
+            .iter()
+            .all(|c| c.date.year() == previous_year));
+        assert!(!historical.truncated);
+        fs::remove_dir_all(base).unwrap();
     }
 }
