@@ -33,6 +33,22 @@ The workspace sidebar no longer shows a redundant WORKSPACES heading. It uses
 padded full-width rows, a subtle active accent/hover state and a narrow active
 marker instead of circle glyphs. Long names ellipsize on one line; full details,
 creation/toggle controls, selection and workspace context menus are retained.
+Workspace names use a real bold UI face and a size two points below the sidebar
+base size (minimum 8px; defaults to 12px). Compact rows use 12px vertical allowance,
+comfortable rows 16px. Header controls are left-aligned vector icons matching
+pane controls, with no extra top padding and centers aligned to pane headers. Drag workspace rows above/below another row to reorder; the accent
+line marks insertion. Order is saved in workspace state and restored on restart,
+without changing active workspace IDs or running terminal sessions.
+Holding the configured workspace-selection modifiers reveals numeric shortcut
+hints on the right of workspace rows (Cmd by default; Option/custom combinations
+are respected), including when collapsed. Release or focus loss removes them. Hints
+come from the actual dispatcher; 1–8 select positional workspaces and 9 targets
+the last workspace. Custom numeric remaps display their actual keys.
+The collapsed sidebar is a 44px icon rail: each workspace has a minimal stacked-
+windows vector icon, an active marker and a clickable row. Hover shows its name,
+directory and configured shortcuts. Modifier-held numbers appear beside icons.
+The list scrolls with the wheel/trackpad; the toggle uses the same vector drawing
+as the expanded header. Expanding restores the saved sidebar width and names.
 
 ## Appearance
 
@@ -133,6 +149,11 @@ shared by rendering, mouse-selection geometry and PTY-grid resizing.
 
 ## Behavior and shortcuts
 
+Shortcut tooltips and action hints use the active user keybindings, not fixed
+default labels. Multiple bindings are listed; unbound actions show no shortcut.
+They update after Save and apply or configuration reload. Manual TOML edits must
+be reloaded (or Kiterm restarted), matching the shortcut dispatcher's behavior.
+
 - Default block/beam/underline cursor and optional blinking. Applications can
   still request their own cursor shape. Blink schedules repaint even when idle.
 - Scrollback limit (0–1,000,000 lines), updated in existing emulators. Reducing the
@@ -163,3 +184,32 @@ system appearance changes, conflicts, independent UI/terminal fonts, spacing,
 actual emulator colors/history/cursors, cross-window updates and live PTY IDs.
 Native-menu callbacks and shell/Vim/Powerlevel10k PTY checks are separate opt-ins.
 A native desktop visual review is still required; no Linux execution is claimed.
+
+## Terminal headers and find
+
+While a foreground OpenSSH client runs, its terminal header shows the destination
+(e.g. `root@192.0.2.1`) instead of the local directory. Returning to the local shell
+restores its path. This uses process arguments on macOS/Linux, not prompt escape
+sequences or credential files. `ssh -l user host` is also supported. An SSH config
+alias is shown as entered; Kiterm does not resolve its user/host configuration.
+Wrappers, nested SSH and remote sessions inside tmux are not automatically
+identified. Remote identity is transient and never replaces the local working
+directory used for new shells or persisted state.
+
+**Cmd+F** opens a small find bar at the top-right of the focused pane. Search is
+literal, case-insensitive, includes that terminal's retained scrollback and
+highlights/scrolls to a match. **Enter/Shift+Enter** (or arrow buttons) navigate
+forward/backward, wrapping at the ends. **Esc** or × closes the bar. Clicking
+outside the bar returns typing to the terminal; Cmd+F refocuses the field.
+Searches are independent per terminal and are not persisted across restarts.
+
+The default shortcut is configurable as action `find` in Settings → Shortcuts.
+Exact previous default lists are upgraded automatically; explicit custom lists
+are preserved. If you have a custom list, add this entry to it (do not replace
+your other bindings):
+
+```toml
+[[keybindings]]
+shortcut = "Cmd+F"
+action = "find"
+```

@@ -85,3 +85,8 @@ confirm_workspace_close = true
 # [[keybindings]]
 # shortcut = "Cmd+G"
 # action = "toggle_git_panel" # also accepts "toggle_git" or "toggleGitPanel"
+
+# Find literal text in the focused terminal, including scrollback (default):
+# [[keybindings]]
+# shortcut = "Cmd+F"
+# action = "find" # also accepts "findInPane"

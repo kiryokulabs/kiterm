@@ -154,7 +154,7 @@ run on macOS; no bundle has been produced yet in the restricted environment.
   reopened on next launch. Root state/split restoration is tested.
 - Cmd+W closes one terminal; Ctrl+D / pane × closes all terminals in a pane.
   Removing the final pane with Ctrl+D is refused.
-- No terminal mouse-reporting protocol, hyperlinks, images, advanced keyboard
+- No terminal mouse-reporting protocol, images, advanced keyboard
   protocols, ligatures or accessibility-specific terminal navigation.
 - Basic cell text/color/cursor rendering with configurable cursor shape/blinking;
   no bold/italic face selection. Unicode width/combining state comes from Alacritty; visible glyphs
@@ -173,6 +173,28 @@ run on macOS; no bundle has been produced yet in the restricted environment.
   not implemented. Live directory headers poll once per second while the app is open.
 
 [Architecture and dependencies](docs/ARCHITECTURE.md)
+
+## Everyday terminal interactions
+
+- Double-click selects a word; triple-click selects a logical line, including
+  soft-wrapped lines. Selection also works in retained scrollback.
+- Cmd-click (macOS) / Ctrl-click (Linux) opens HTTP(S) links in the default browser.
+  Printed URLs and OSC 8 web links are supported; non-web URI schemes are rejected.
+- Drop one or more files/directories onto a pane to insert quoted POSIX-shell
+  paths there, without executing the command or pressing Enter. Spaces, quotes,
+  accents and shell metacharacters are preserved. Control-character or non-UTF-8
+  paths are rejected rather than inserted unsafely. This quoting targets sh/zsh/
+  bash-compatible command lines; it does not change remote file accessibility.
+- Terminal input enables native composition at the cursor. Preedit text stays
+  local until committed; accents and decomposed combining marks retain their
+  UTF-8 bytes. A small embedded combining-mark fallback keeps supported accents
+  available without changing the configured font. No emoji work or complex-script
+  shaping is included.
+
+Automated tests cover native-style events through real PTYs, selection, browser
+requests (without launching a browser), safe shell argument roundtrips and accent
+rendering geometry. Hardware keyboard layouts, Finder/browser integration and
+Linux X11/Wayland behavior still need native manual verification.
 
 ## AI usage panel
 

@@ -2034,3 +2034,644 @@ cumulative committed line changes, not current repository line count.
 - target/Kiterm.app — rebuilt local application.
 
 Primary reference consulted: https://git-scm.com/docs/git-log (shortstat and %ct).
+
+## Compact draggable workspace sidebar — implementation record
+What: compacted workspace labels/rows, registered an actual bold UI font face,
+added before/after drag-drop workspace ordering with persistence, and replaced
+visible sidebar-header glyph buttons with right-aligned pane-style vector icons.
+Why: user requested smaller/bolder names, compact spacing, arbitrary mouse
+reordering and consistent minimal header controls.
+Where: crates/ui/src/lib.rs, crates/workspace/src/lib.rs, crates/app/src/main.rs,
+crates/app/src/tests.rs and crates/platform/src/lib.rs.
+Learned: egui font IDs have no weight field, so bold requires resolving a real
+font face through existing fontdb. A regular-only custom family falls back to
+system bold sans-serif; if none exists, proportional fallback remains usable.
+Drag/drop changes only the serialized workspace Vec order, not active IDs/PTYS.
+Tests: manager order/invalid/no-op invariants, actual pointer drags in both
+directions, outside cancellation, preserved PIDs/active workspace, state reload,
+numeric shortcut order, compact/bold label metadata, right-aligned vector icons
+and both header actions pass. Engram tools unavailable; recording here.
+
+## Goal
+Make the workspace sidebar compact, support drag-to-reorder and align minimal
+pane-style header icons to the right.
+
+## Instructions
+Use smaller bold workspace names and tighter sidebar spacing. Preserve sessions,
+selection, existing shortcuts and persisted workspace structure.
+
+## Discoveries
+- egui requires a separately resolved font face for real bold typography.
+- Drag/drop must use contains-pointer-aware APIs, not hovered(), while another
+  row is dragged. UUID-based commands avoid index changes and session recreation.
+- Horizontal header layout needs a bounded horizontal parent to keep row geometry
+  stable across frames and preserve ordinary click selection.
+
+## Accomplished
+- Default labels now render at 12px (base sidebar size minus 2, minimum 8) in a
+  real bold font when available; regular-only custom faces fall back to system
+  bold sans-serif. Rows are 24px compact / 28px comfortable at default font size.
+- Right-aligned 1px vector controls replace visible-header glyph buttons, matching
+  pane-control dimensions/hover treatment and retaining create/collapse actions.
+- Added drag insertion marker and before/after reordering, persisted immediately
+  without changing active workspace/pane/terminal IDs or PTY processes.
+- Added model, native-font, header geometry/click and real PTY pointer-drag tests;
+  covered both directions, outside cancellation, persisted restore and Cmd+1 order.
+- 147 tests pass, 8 opt-in ignored. Format/check, strict Clippy, release and local
+  target/Kiterm.app rebuild passed. No new dependencies or configuration fields.
+
+## Next Steps
+Inspect the updated sidebar in the native desktop application; no manual visual
+acceptance or Linux runtime execution is claimed.
+
+## Relevant Files
+- crates/ui/src/lib.rs — compact labels, vector header controls and drag/drop.
+- crates/workspace/src/lib.rs — validated UUID-based reorder operation and tests.
+- crates/app/src/main.rs — persistence command and bold font registration.
+- crates/app/src/tests.rs — pointer drag, persistence and PTY preservation test.
+- crates/platform/src/lib.rs — real bold system font lookup and font-weight test.
+- docs/SETTINGS.md — current sidebar typography/order behavior.
+- target/Kiterm.app — rebuilt local application.
+
+## Fix customized-shortcut hints — implementation record
+What: removed hardcoded shortcut suffixes from sidebar/pane/workspace/AI/Git
+tooltips and terminal empty/exited hints. Added one central action_hint formatter
+that reads only active bindings, lists alternatives and omits unbound shortcuts.
+Why: user remapped ToggleSidebar from Cmd+B to Option+Cmd+b, but hover text still
+showed the old fixed shortcut.
+Where: crates/keybindings/src/lib.rs, crates/ui/src/{lib,ai_usage,git_panel}.rs,
+crates/app/src/main.rs and crates/app/src/tests.rs.
+Learned: active preferences must be the same source for the dispatcher and hints;
+do not read default lists or parse TOML independently on every hover. Workspace
+position/last-workspace hints also need actual configured actions, not Cmd+index.
+Tests: custom/alternative/removed binding formatting passes; actual sidebar hover
+after writing/reloading a temporary custom TOML shows Option+Cmd+b, updates when
+removed without inventing Cmd+B, and keeps the terminal PID unchanged.
+Engram tools unavailable; recording completed bugfix here.
+
+## Goal
+Make all displayed shortcut hints reflect the user's active custom configuration
+rather than hardcoded default combinations.
+
+## Instructions
+Preserve customized TOML, existing sidebar changes and keyboard routing. Do not
+re-read files independently on hover or reintroduce shortcuts the user removed.
+
+## Discoveries
+Sidebar, pane, workspace and AI/Git tooltips contained literal default strings.
+Empty-workspace and exited-shell instructions did too. The actual dispatcher
+already used the correct active preferences; tooltip text was the faulty layer.
+
+## Accomplished
+- Added central action_hint formatting in keybindings, using active bindings only.
+- Wired all shortcut tooltips and terminal action instructions to current config.
+- Multiple alternatives are shown; unbound actions have no shortcut suffix.
+- Workspace hints map actual position/last-workspace actions, including Cmd+9
+  alternatives, instead of inventing Cmd+index for unsupported positions.
+- Added active/remapped/removed/multiple-binding tests and actual headless sidebar
+  hover assertions after temporary TOML reload; running shell PID preserved.
+- Format/check, 150 tests (8 opt-in ignored), strict Clippy and release/.app rebuild
+  passed. No user HOME configuration modified. Native visual acceptance not claimed.
+
+## Next Steps
+Restart the rebuilt application. Later manual TOML edits require configuration
+reload or restart, consistently with the keyboard dispatcher.
+
+## Relevant Files
+- crates/keybindings/src/lib.rs — active action hint formatter and tests.
+- crates/ui/src/lib.rs — sidebar, workspace and pane tooltips.
+- crates/ui/src/ai_usage.rs, crates/ui/src/git_panel.rs — active panel shortcuts.
+- crates/app/src/main.rs — binding propagation and terminal action instructions.
+- crates/app/src/tests.rs — custom TOML reload/hover regression.
+- docs/SETTINGS.md — active shortcut hint behavior.
+- target/Kiterm.app — rebuilt local app.
+
+## Sidebar header left alignment — implementation record
+What: moved existing sidebar header controls to the left, removed only the 8px
+top inner margin and sized their hit areas from the configured pane-header height.
+Why: user requested left alignment and equal vertical spacing with the pane header.
+Where: crates/ui/src/lib.rs; docs/SETTINGS.md.
+Learned: the sidebar frame has a 1px stroke; header_height - 2px control hit areas
+center its 12x10px icons exactly at header_height/2, including comfortable density
+and larger configured header fonts. Side/bottom padding and visual button order
+remain unchanged. Geometry/action tests and sidebar drag/custom-tooltip regressions
+pass. Engram tools unavailable; recording the completed change here.
+
+## Goal
+Move sidebar header icons to the left and align them vertically with pane headers.
+
+## Instructions
+Reduce upper padding; preserve other spacing, vector style, actions and custom
+shortcut tooltips.
+
+## Discoveries
+Sidebar frame stroke contributes 1px to the content origin. Removing the top
+margin and using pane header height minus both frame strokes centers controls
+correctly across density/font settings.
+
+## Accomplished
+- Left-aligned controls, preserving their previous visual order.
+- Removed extra 8px top padding only; horizontal/bottom padding unchanged.
+- Added/configured alignment tests for compact, comfortable and enlarged headers.
+- Header clicks, workspace drag persistence and custom-TOML hover regressions pass.
+- Format/check, 151 tests (8 opt-in ignored), strict Clippy and release/.app rebuild
+  passed. Existing uncommitted changes preserved.
+
+## Next Steps
+Inspect the updated native desktop layout; no manual visual test claimed.
+
+## Relevant Files
+- crates/ui/src/lib.rs — header layout, margin and regression tests.
+- docs/SETTINGS.md — current header alignment.
+- target/Kiterm.app — rebuilt local app.
+
+## Held-modifier workspace numbers — implementation record
+What: show subtle right-aligned numeric workspace shortcut hints while the exact
+configured modifiers are held, hiding them on release/focus loss/sidebar closure.
+Why: user wants Cmd-held workspace numbers by default, respecting custom Option
+or other modifier bindings.
+Where: crates/keybindings/src/lib.rs, crates/ui/src/lib.rs and app tests.
+Learned: deriving candidates through the same dispatcher avoids separate modifier
+parsing, shows only actual numeric SelectWorkspace bindings (not Ctrl+tab-number
+actions), and preserves Cmd+9's last-workspace semantics. Names reserve space for
+badges, preventing overlaps; reordered workspaces get fresh positional hints.
+Tests: default/custom/combined modifiers, extra modifier exclusion, release/focus/
+collapsed state, 10-workspace last-item mapping, long-name ellipsis, reorder,
+actual Option+1 dispatch and unchanged live PTY PIDs pass. App visual assertions
+are scoped to the sidebar to avoid confusing terminal output digits with badges.
+Engram tools unavailable; recording the feature decision and verification here.
+
+## Goal
+Reveal workspace number hints while holding the configured selection modifiers.
+
+## Instructions
+Default Cmd must work; custom Option/combined modifier configurations must be
+respected. Hints are temporary and only appear in the open, focused sidebar.
+
+## Discoveries
+The dispatcher already owns exact modifier matching and differentiates workspace
+selection from Ctrl+number terminal-tab selection. Reusing it prevents drift.
+Workspace slot 9 is last-workspace, not necessarily row nine.
+
+## Accomplished
+- Added held_workspace_hints using the same validated dispatcher and active config.
+- Sidebar paints right-aligned actual numeric keys, reserving label space.
+- Hints hide on release, wrong/extra modifiers, focus loss or sidebar collapse.
+- Current workspace order determines hint targets; direct slot hints take priority
+  over the alternative last-workspace hint for short workspace lists.
+- Added modifier/configuration, 10-row mapping, reorder, text overlap and live PTY
+  regressions. Holding modifiers alone does not select workspaces or send input.
+- Format/check, 155 tests (8 opt-in ignored), strict Clippy and release/.app rebuild
+  passed. Existing changes preserved, no configuration or schema fields added.
+
+## Next Steps
+Inspect the native desktop interaction; no manual visual success claimed.
+
+## Relevant Files
+- crates/keybindings/src/lib.rs — held-modifier numeric workspace hints/tests.
+- crates/ui/src/lib.rs — transient number painting and geometry/state tests.
+- crates/app/src/tests.rs — live-session/configured Option selection regression.
+- docs/SETTINGS.md — modifier hints and last-workspace behavior.
+- target/Kiterm.app — rebuilt local app.
+
+## Collapsed workspace icon rail — implementation record
+What: replaced the collapsed sidebar chevron strip with a 44px rail of clickable
+workspace icons, active state, hover details and modifier-held numeric shortcuts.
+Why: user wants workspaces accessible while collapsed, unchanged expanded view,
+and an identical toggle icon in both presentations.
+Where: crates/ui/src/lib.rs, crates/app/src/tests.rs, docs/SETTINGS.md.
+Learned: minimal stacked-window glyphs can be native vector strokes without
+assets/dependencies. Sharing the existing sidebar control renderer keeps expanded
+geometry unchanged and makes both toggle glyphs identical. Fixed egui panel
+minimums include inner margins but frame stroke adds 2px; tested outer rail is
+44px. A wheel/trackpad-scrollable, scrollbar-free rail leaves room for both icons
+and numbers. Previously hidden-on-collapse number tests were updated to the new
+explicit requirement, not removed.
+Tests: icon presence, active color, workspace/toggle clicks, normalized identical
+toggle shapes, 44px rail, configured Option hints, state/order compatibility and
+live PTY preservation/restored expanded width pass. Engram tools unavailable.
+
+## Goal
+Keep workspaces visible/selectable as icons when the sidebar is collapsed, retain
+modifier-held numbers, and use the same toggle icon in both sidebar states.
+
+## Instructions
+Do not change the expanded sidebar. Create a minimal workspace icon consistent
+with existing vector controls; preserve custom shortcuts and terminal sessions.
+
+## Discoveries
+Collapsed mode previously showed only a textual chevron and no workspace list.
+The existing open toggle renderer can be reused unchanged. A 44px rail has enough
+space for stacked-window icons and simultaneous numeric hints without labels.
+
+## Accomplished
+- Added a native stacked-window workspace glyph and a scrollable collapsed rail.
+- Clickable workspace rows show active/hover states; tooltips include name,
+  directory and actual configured selection bindings.
+- Cmd/custom modifier hints now appear in both expanded and collapsed states.
+- Both states share the exact same vector toggle control implementation.
+- Expanded layout/order/fonts/actions are unchanged; expanded width restores.
+- Added selectable-icon, glyph equality, modifier hint and live PTY regressions.
+- Format/check, 157 tests (8 opt-in ignored), strict Clippy and release/.app rebuild
+  passed. Prior changes preserved; no dependencies/assets/config fields added.
+
+## Next Steps
+Inspect the native collapsed rail and wheel/trackpad scrolling with many
+workspaces; no manual desktop visual acceptance claimed.
+
+## Relevant Files
+- crates/ui/src/lib.rs — collapsed rail, workspace glyph, shared toggle and tests.
+- crates/app/src/tests.rs — collapsed selection/custom hints/session preservation.
+- docs/SETTINGS.md — current expanded/collapsed behavior.
+- target/Kiterm.app — rebuilt local application.
+
+## Fix collapsed-sidebar double divider — implementation record
+What: disabled egui SidePanel's automatic separator for the collapsed rail, keeping
+its existing custom 1px frame as the only divider.
+Why: user reported a double line after adding the collapsed icon rail.
+Where: crates/ui/src/lib.rs.
+Learned: SidePanel draws its own separator independently of Frame.stroke. Regression
+test reproduced two 1px strokes before the one-line fix, and verifies exactly one
+after it. Rail width, margins, icons, active state, clicks and expanded UI unchanged.
+Engram tools unavailable; recording completed bugfix here.
+
+## Goal
+Remove the duplicated divider from the collapsed sidebar.
+
+## Instructions
+Exactly one thin separator; no other style or behavior changes.
+
+## Discoveries
+The custom frame and automatic SidePanel separator each painted a 1px border.
+A failing regression confirmed two strokes at the rail boundary before the fix.
+
+## Accomplished
+Disabled only the collapsed panel's automatic separator. Regression now counts
+one 1px divider; icon selection/session regressions still pass. Format/check,
+158 tests (8 opt-in ignored), strict Clippy and release/.app rebuild passed.
+
+## Next Steps
+Native visual inspection remains user-side; no manual desktop success claimed.
+
+## Relevant Files
+- crates/ui/src/lib.rs — one-line separator fix and regression.
+- target/Kiterm.app — rebuilt local app.
+
+## Correct actual collapsed-rail clipping — implementation record
+What: removed the rail's full-frame stroke, set its declared/painted width to the
+same 44px, preserved effective content offsets via margins, and paint one explicit
+right-hand 1px separator inside the rail's clip rectangle.
+Why: user still saw two lines after automatic separator removal. The prior test
+counted shapes without accounting for clipping, so the previous visual claim was
+too broad.
+Where: crates/ui/src/lib.rs and crates/app/src/tests.rs.
+Learned: full-app shape inspection showed a 44px frame clipped at x=42 while the
+terminal started at x=44; this left a 2px unpainted gap and clipped the intended
+border. Margin compensation preserves icon positions and header alignment.
+Tests now verify actual clipped background coverage reaches the terminal edge
+and the one separator is inside its clip, alongside existing glyph/click/PID
+tests. Screenshot requested asynchronously; native visual confirmation pending.
+Engram tools unavailable; recording corrected discovery and bugfix here.
+
+### Full boundary completion
+The full-app audit also found the first pane tab's own left border at x=45,
+adjacent to the rail separator at x=43.5. For a header directly adjoining the
+collapsed rail, that tab now keeps only its other three edges; expanded sidebar
+and interior pane borders are unchanged. The composite regression checks short
+header borders too, not only full-height lines, and passes together with the
+existing pane-tab test.
+
+## Goal
+Resolve the still-visible collapsed-sidebar double line after the incomplete
+automatic-separator fix.
+
+## Instructions
+One thin divider, including where the first pane header meets the rail. Do not
+claim native visual verification without a screenshot.
+
+## Discoveries
+- Full-app inspection found a 44px rail rectangle clipped at 42px, leaving a 2px
+  unpainted gap before the terminal. Previous shape-count tests ignored clipping.
+- The first adjacent tab also drew its left border at x=45, beside the divider.
+- Preserving effective margins while removing the full-frame stroke fixes clipping
+  without moving icons, changing width or altering expanded-mode layout.
+
+## Accomplished
+- Declared rail width is now 44px, matching its outer painted/clip boundary.
+- Frame has no stroke; one explicit clipped 1px vertical divider is painted.
+- Only the first tab adjoining a collapsed rail omits its duplicate left edge;
+  its other edges and all expanded/interior-pane borders are retained.
+- Added full-application regression for clipped fill coverage, separator visibility
+  and both short-header/full-height vertical strokes near the boundary.
+- Format/check, 159 tests (8 opt-in ignored), strict Clippy and release/.app rebuild
+  passed. Existing icon selection, custom hints and live-session tests pass.
+
+## Next Steps
+User must fully restart the rebuilt target/Kiterm.app. Screenshot requested
+asynchronously; actual native visual confirmation remains pending.
+
+## Relevant Files
+- crates/ui/src/lib.rs — rail geometry/explicit separator/adjacent tab edge.
+- crates/app/src/tests.rs — full composition clipping/border regression.
+- target/Kiterm.app — rebuilt local application.
+
+## Default width for two-column dashboards — change record
+What: increased default client width from 1180 to 1200 logical pixels for both the
+main viewport and new windows; retained the 760px height and existing minimum size.
+Why: user wants the smallest default increase that lets AI/Git panels show two
+columns. Their existing responsive tests explicitly pass at 1200px.
+Where: crates/app/src/main.rs (two existing with_inner_size values only).
+Learned: dashboard breakpoint uses available panel content width (1160px), so
+window width must also cover panel margins/scroll area. No responsive thresholds
+or sidebar layouts need changing. Existing two-column/narrow-window tests pass.
+Engram tools unavailable; recording this default-size decision here.
+
+## Goal
+Slightly enlarge Kiterm's default window so AI and Git dashboards initially use
+two columns without changing responsive behavior.
+
+## Instructions
+Smallest sufficient width increase; leave height and narrow-window behavior alone.
+
+## Discoveries
+Both dashboards already test two-column behavior at a 1200px viewport. The previous
+1180px default left too little space after panel margins.
+
+## Accomplished
+Changed only two initial viewport sizes in main.rs: 1180x760 -> 1200x760 for root
+and newly created windows. Minimum size and responsive breakpoints unchanged.
+Existing two-column/stacked tests, full 159-test suite (8 opt-in ignored),
+format/check, strict Clippy and release/.app rebuild pass.
+
+## Next Steps
+Restart target/Kiterm.app to use the new initial size. Native visual inspection
+was not performed in this session.
+
+## Relevant Files
+- crates/app/src/main.rs — root and child default viewport widths.
+- target/Kiterm.app — rebuilt local application.
+
+## AI token bar chart date presets — implementation record
+What: replaced the fixed last-30-days AI chart with the selected start/end range,
+matching aggregate/model metrics. Chart caption now shows exact dates. Year
+navigation selects Year and rolling presets return to the current year, as Git does.
+Why: user noticed AI bar charts ignored the time presets that Git respected.
+Where: crates/ui/src/ai_usage.rs; docs/AI_USAGE.md.
+Learned: daily bar count, maximum/scaling and inter-bar spacing must all derive
+from the selected dates. A fixed 2px gap can make year bars negative-width; gaps
+now scale with bar width as in the Git chart.
+Tests: 1/7/30/365/366-day charts, excluded out-of-range data/scaling, positive year
+bar widths, exact captions, year-arrow -> Year and rolling preset -> current-year
+interactions pass. No collectors, billing/quota calculations or Git UI changed.
+Engram tools unavailable; recording completed bugfix here.
+
+## Goal
+Fix the AI usage daily bar chart so it respects the selected date presets like
+the Git panel does.
+
+## Instructions
+Use the actual Today/7 days/30 days/Year interval; preserve provider filters,
+existing layout and data collection.
+
+## Discoveries
+The AI chart hardcoded a 30-day series and caption even though totals/models
+already used start/end. Year navigation also left rolling presets selected.
+
+## Accomplished
+- Chart now uses the same selected start/end dates as totals and model details.
+- Exact date caption replaces the misleading fixed last-30-days label.
+- Changing year selects Year; rolling presets return to current year.
+- Bar spacing/count/scaling adapt to 1/7/30/365/366 days and exclude outside data.
+- Added direct geometry/scaling tests and actual preset/year mouse UI regressions.
+- Format/check, 161 tests (8 opt-in ignored), strict Clippy and release/.app rebuild
+  passed. No Git, collector, quota, keyboard or workspace behavior changed.
+
+## Next Steps
+Restart target/Kiterm.app to inspect the updated chart. Native visual acceptance
+was not performed here.
+
+## Relevant Files
+- crates/ui/src/ai_usage.rs — date-driven chart, period/year selection and tests.
+- docs/AI_USAGE.md — selected interval behavior.
+- target/Kiterm.app — rebuilt local app.
+
+## Recovery — SSH headers and pane search (in progress)
+Engram session/context tools are unavailable. SSH foreground argv detection,
+transient header identity, Cmd+F action/default migration and pane-local find UI
+are implemented. Core literal Unicode/scrollback search test passed. App find
+focus integration test needs rerunning after Area sizing/focus fixes; SSH test
+needs rerunning after canonical-path assertion fix. Full checks/build pending.
+No HOME config modified; custom shortcut lists remain explicit. No native visual
+or authenticated remote acceptance claimed. New files: app/src/search.rs and
+platform/src/ssh.rs. Preserve all prior uncommitted changes.
+
+### SSH headers and find — implementation discoveries
+- Headers previously rendered only Tab.directory; SSH keeps the local shell cwd.
+  Foreground PTY process argv now provides transient SSH identity, separate from
+  local cwd/persistence; real ssh/proxy-with-no-network test passes.
+- Find uses Alacritty's existing regex search with escaped, case-insensitive
+  literal input and existing selection highlight; no new dependencies/parser.
+- Cmd+F opens a pane-local, top-right egui Area. Input must request focus across
+  the first Area sizing pass; otherwise search text leaks into terminal routing.
+  Real PTY + egui regression now passes (query/Enter never satisfy shell read).
+- Config keeps explicit custom shortcut lists; only exact old defaults migrate.
+
+## Goal
+Show foreground SSH identity in terminal headers and implement pane-local Cmd+F.
+
+## Instructions
+Keep existing Rust architecture and working features; small scoped changes, no
+new dependencies. Preserve all earlier uncommitted changes and personal TOML.
+
+## Discoveries
+- SSH leaves local shell cwd unchanged, so directory-only headers cannot identify
+  remote sessions. Foreground PTY argv distinguishes direct OpenSSH clients.
+- Alacritty already provides scrollback regex search; escape the query for literal,
+  case-insensitive matching and use its selection/scroll-to-point for highlighting.
+- egui Area has a sizing pass: retain pending field focus until actually acquired.
+  Clear editing flags for inactive terminals/modals to preserve shell input routing.
+- Search origins follow Alacritty's rotated selection when live output scrolls.
+- Explicit custom keybinding arrays replace defaults and must stay untouched.
+
+## Accomplished
+- Transient, non-persisted SSH destination header; local cwd retained. macOS sysctl
+  and Linux proc argv paths isolated in platform/ssh.rs; neither credential nor
+  SSH config files read. Exit restores local header. Host aliases shown as entered.
+- Cmd+F Find action/default and exact legacy-default migration, configurable TOML.
+- Small themed top-right find panel, independent per terminal; literal Unicode
+  scrollback search, current-match highlight, next/previous buttons, Enter/
+  Shift+Enter, Esc close. Field query/Enter never sent to the shell.
+- Real SSH foreground test with sleep ProxyCommand (no network/auth), persistence
+  identity exclusion, real PTY+egui search/input isolation, pane/tab independence,
+  literal Unicode/case-insensitive/wrap/live-output tests pass.
+- cargo fmt/check, workspace tests: 168 passed, 0 failed, 8 opt-in ignored; strict
+  all-target Clippy and release/.app bundle build passed; git diff --check clean.
+- Isolated native release process launched and stayed running until stopped via
+  Ctrl+C. Existing macOS LaunchServices/XPC warnings emitted. No manual visual
+  acceptance or authenticated SSH connection was performed.
+
+## Next Steps
+Restart target/Kiterm.app and visually check headers/find. Custom shortcut lists
+need an explicit Cmd+F -> find binding in Settings or TOML (documented example).
+Linux runtime, wrappers/tmux/nested SSH and SSH alias resolution are unverified/
+unsupported by direct foreground identity detection. No HOME config changed.
+
+## Relevant Files
+- crates/platform/src/ssh.rs, platform/src/lib.rs — native argv/SSH identification.
+- crates/pty/src/lib.rs — foreground process identity accessor.
+- crates/terminal/src/lib.rs — literal search, selection/navigation, remote accessor.
+- crates/workspace/src/lib.rs, crates/ui/src/lib.rs — transient remote tab header.
+- crates/app/src/search.rs, main.rs — find bar, shortcut and keyboard routing.
+- crates/app/src/tests.rs — actual PTY/SSH and headless GUI regression tests.
+- crates/keybindings/src/lib.rs, config/src/lib.rs — Find defaults and migration.
+- config.example.toml, docs/SETTINGS.md — behavior, custom shortcut, limitations.
+- target/Kiterm.app — rebuilt local bundle (ignored artifact).
+
+Engram tools were unavailable; session summary and discoveries recorded here.
+
+## Goal
+Replace missing previous/next search glyphs with small arrows.
+## Discoveries
+- Arrow text glyphs depend on the selected UI font and can render as squares.
+## Accomplished
+- crates/app/src/search.rs now paints small up/down vector chevrons in compact
+  buttons; no font dependency, shortcut or navigation behavior changes.
+- Engram tools unavailable; recording this bugfix here.
+## Next Steps
+Run formatting, find regression tests and rebuild the local .app.
+## Relevant Files
+- crates/app/src/search.rs — vector previous/next match arrows.
+
+### Search arrow validation
+Formatting and both find/input-isolation regression tests pass. Release build
+and target/Kiterm.app rebuilt successfully. Native visual review not performed.
+Next: restart Kiterm to inspect small vector arrows. Only search.rs and this
+session log changed for this follow-up; previous uncommitted changes preserved.
+
+## Goal
+Align all three find controls and reduce their icons.
+## Instructions
+Only adjust the search buttons; preserve search behavior and existing changes.
+## Discoveries
+The close control was a font-sized small_button while previous/next used larger
+uniform buttons. Mixing these sizes caused inconsistent alignment/appearance.
+## Accomplished
+search.rs uses the same sized empty button for previous, next and close. All
+icons are vector-drawn at their button centers: 6x3 arrows, 5x5 close cross.
+Added a rendered-geometry test for small icons, equal centers and spacing.
+Engram tools unavailable; recording completed bugfix here.
+## Next Steps
+Run find regression tests, Clippy and rebuild target/Kiterm.app.
+## Relevant Files
+- crates/app/src/search.rs — equal button sizing and smaller vector icons.
+- crates/app/src/tests.rs — icon alignment/size regression.
+
+### Final alignment validation
+The new rendered-geometry test initially caught a real 2px drift between equal
+add_sized buttons: nested egui allocations can expand and shift the row. Fixed
+with exact 20x18 click allocations and themed backgrounds; all three icons now
+share a vertical center and equal horizontal spacing. 3 find tests pass, strict
+App all-target Clippy passes, release/.app rebuilt; diff check clean. Visual
+acceptance pending user restart. No other behaviors/styles changed.
+
+## Goal
+Reverse expanded sidebar header icons: collapse first, new workspace second.
+## Instructions
+Only change expanded order; leave collapsed sidebar unchanged.
+## Accomplished
+Swapped the two action entries in crates/ui/src/lib.rs. Updated the existing
+sidebar tooltip regression to target the now-leftmost collapse control.
+Engram tools unavailable; recording this UI change here.
+## Next Steps
+Run sidebar regressions and rebuild the local bundle.
+## Relevant Files
+- crates/ui/src/lib.rs — expanded header icon order only.
+- crates/app/src/tests.rs — tooltip target follows new leftmost icon position.
+
+### Sidebar icon order validation
+Format check and all 4 sidebar regressions pass. Release/.app rebuilt; collapsed
+sidebar unchanged. Next: restart Kiterm to see collapse then new workspace.
+
+## Terminal daily-use interactions — in progress
+Engram tools unavailable. Implementing exactly requested multi-click selection,
+Cmd-click links, escaped file drops and international/accent text input.
+Discoveries: only drag selection existed; no drop handler or terminal IME output
+was provided. Alacritty already supports semantic/logical-line selection and
+combining cells. Reusing these, not writing another parser. Only HTTP(S) links
+are opened (including OSC 8); arbitrary URI schemes are rejected. File paths
+are POSIX single-quoted, with quotes escaped and control/invalid UTF-8 rejected.
+No HOME/config changes, dependencies, emoji work or unrelated improvements.
+### Interaction fixes verified so far
+- Headless App + actual PTY tests pass for double/triple clicks, Cmd-click browser
+  request, drop targeting with quoted arguments/no Enter, and native composition/
+  Option/AltGr event routing. Added shell-roundtrip and unsafe path rejection tests.
+- A renderer regression exposed missing combining glyphs (e.g. diaeresis) in the
+  embedded font and full-width advances for marks. Multiple marks now share the
+  base anchor; added a 46 KiB OFL-licensed marks-only fallback subset, no new Rust
+  dependency or runtime download. Font selection priority remains unchanged.
+- Renderer regression now verifies accent glyph availability and actual ink
+  geometry rather than assuming egui's galley width reflects terminal width.
+- Remote HTTP(S)/OSC 8 links only open on explicit modifier-click; executable/
+  file schemes rejected. Full native/keyboard-layout manual acceptance pending.
+
+## Goal
+Implement working double/triple-click selection, Cmd-click links, escaped native
+file drops and international/accent/combining-character input.
+
+## Instructions
+Exactly the requested daily-use interactions; no emoji features, new crates,
+HOME changes or unrelated refactoring. Preserve all prior uncommitted changes.
+
+## Discoveries
+- Previously only drag selection existed. Alacritty semantic/line selection
+  already handles Unicode, logical soft-wrap boundaries and scrollback.
+- Terminal widgets never emitted egui IMEOutput, so native composition was not
+  enabled. Committed text must be separated from preedit/control-key encoding;
+  AltGr-produced text must not also generate control bytes. Composition belongs
+  to its original terminal, not whichever pane is focused when Commit arrives.
+- Alacritty stores combining marks correctly, but font glyph coverage/advances
+  caused rendering failures. A small marks-only fallback and per-cell base/mark
+  anchoring fix missing accents and spill into neighboring cells. No text bytes
+  are normalized or rewritten in the PTY, selection or copy path.
+- Two older UI tests still expected pre-swap sidebar icon positions. Updated only
+  those expectations after reporting the issue; sidebar behavior unchanged here.
+
+## Accomplished
+- Double click selects words; triple click selects logical lines using existing
+  emulator selection types. App event tests and scrollback/wrapped-line tests.
+- Explicit Cmd-click (Ctrl-click on Linux) requests the default browser for
+  printed HTTP(S) URLs and OSC 8 web links, including soft wraps. Other URI
+  schemes rejected. No shell command is used to launch a URL.
+- Native dropped files/directories insert POSIX single-quoted arguments in the
+  drop target pane (focused pane if OS provides no pointer), never Enter.
+  Apostrophes/spaces/metacharacters/Unicode roundtrip in real sh tests; control
+  characters/non-UTF-8 are rejected, not corrupted. No automatic SSH transfer.
+- Native IME candidate anchor/preedit feedback at terminal cursor, commit-only
+  PTY writes; Option/AltGr event paths tested. Pending composition cannot block
+  or leak into another pane. Existing shell controls/shortcut regressions pass.
+- Embedded 46 KiB Kiterm Marks subset derived from IosevkaTerm NF Regular; OFL
+  license/copyright/source checksums and reproduction command in assets/fonts.
+  No build/runtime font download or HarfBuzz requirement, no new Rust dependency.
+- cargo fmt/check, 180 workspace tests passed / 0 failed / 8 opt-in ignored,
+  strict workspace all-target Clippy and release/.app bundle build passed.
+- git diff --check clean. Isolated release native smoke stayed running until
+  stopped with Ctrl+C; existing macOS LaunchServices/XPC warnings persisted.
+
+## Next Steps
+Restart target/Kiterm.app and manually exercise Finder drops, default browser and
+physical keyboard layouts/dead keys. Native visual and physical input acceptance
+has not been performed; Linux X11/Wayland behavior remains unverified. Quoting is
+for POSIX-compatible shells; complex-script shaping/emoji are out of scope.
+
+## Relevant Files
+- crates/app/src/main.rs — click selection/link handling, native composition.
+- crates/app/src/input.rs — drop targeting/quoting and shell-roundtrip tests.
+- crates/app/src/tests.rs — actual PTY + headless event regressions.
+- crates/terminal/src/lib.rs — emulator semantic/line selection and safe web links.
+- crates/renderer/src/lib.rs — combining fallback/mark anchoring and ink tests.
+- assets/fonts/KitermMarks.ttf, LICENSE-KitermMarks.txt, README.md — fallback/license.
+- crates/ui/src/lib.rs — two sidebar test expectations follow requested icon order.
+- README.md — supported interactions and explicit limitations.
+- target/Kiterm.app — rebuilt local artifact, ignored by Git.
+
+Engram tools unavailable; discoveries and final session summary recorded here.

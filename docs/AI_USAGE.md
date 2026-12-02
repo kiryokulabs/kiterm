@@ -12,7 +12,9 @@ The activity calendar is a **contribution heatmap**: every day of the selected
 year, including leap days, has a cell. Color represents recorded tokens or usage
 records; hover gives exact counts in the computer's local timezone. Future days
 are muted. Empty days mean no records found, not confirmed absence of activity.
-A separate bar chart shows the last 30 days for the selected tool.
+The separate token bar chart uses exactly the selected Today/7 days/30 days/Year
+interval for the selected tool, and labels its start/end dates. Changing year
+selects Year; choosing a rolling preset returns to the current year.
 
 ## Sources
 
