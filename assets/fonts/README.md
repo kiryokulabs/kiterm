@@ -16,3 +16,27 @@ Upstream sources and licensing:
 - https://github.com/ryanoasis/nerd-fonts/blob/v3.4.0/license-audit.md
 
 No font files or executables are downloaded automatically at runtime.
+
+## Combining marks fallback
+
+KitermMarks.ttf is a 46 KiB, marks-only subset of the installed upstream
+IosevkaTerm NF Regular (Nerd Fonts). It covers combining marks only, not letters,
+icons or emoji. It is embedded last in the terminal fallback list, without
+changing the configured font's priority. License/copyright are preserved in
+LICENSE-KitermMarks.txt and the font metadata (SIL OFL 1.1). Family/full/PostScript
+name records are omitted; the derived font is internally named Kiterm Marks.
+
+Generated once with HarfBuzz 15.1.0; neither HarfBuzz nor a network connection is
+required to build or run Kiterm:
+
+    hb-subset IosevkaTermNerdFont-Regular.ttf \
+      --unicodes=0300-036F,1AB0-1AFF,1DC0-1DFF,20D0-20FF,FE20-FE2F \
+      --name-IDs=0,13,14 --output-file=KitermMarks.ttf
+
+Upstream: https://github.com/be5invis/Iosevka
+Nerd Fonts patch: https://github.com/ryanoasis/nerd-fonts
+
+SHA-256:
+
+d5116846a175ef4a988f61241dd3572d6a9dd3e09d4d168c67954b10783a7880  IosevkaTermNerdFont-Regular.ttf (source)
+8d477c2c8ff2fcd36c6a6a86ef65342605ef2f49e083422df45a715c139138b0  assets/fonts/KitermMarks.ttf

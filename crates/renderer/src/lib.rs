@@ -11,11 +11,18 @@ pub fn fonts(primary: Option<(Vec<u8>, u32)>) -> egui::FontDefinitions {
             "../../../assets/fonts/HackNerdFontMono-Regular.ttf"
         ))),
     );
+    fonts.font_data.insert(
+        "kiterm-marks".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../../assets/fonts/KitermMarks.ttf"
+        ))),
+    );
     let monospace = fonts
         .families
         .entry(egui::FontFamily::Monospace)
         .or_default();
     monospace.insert(0, "kiterm-nerd".into());
+    monospace.push("kiterm-marks".into());
     if let Some((bytes, index)) = primary {
         let mut font = egui::FontData::from_owned(bytes);
         font.index = index;
@@ -82,6 +89,30 @@ pub fn background_color(rgb: [u8; 3], opacity: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, (opacity.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
+// Alacritty stores zero-width marks after the base character. Some monospace
+// fonts give those marks a full advance: anchor every mark after the base,
+// rather than letting multiple accents march into neighboring terminal cells.
+fn paint_cell_text(painter: &egui::Painter, pos: Pos2, text: &str, font: &FontId, color: Color32) {
+    let mut chars = text.chars();
+    let Some(base) = chars.next() else { return };
+    let galley = painter.layout_no_wrap(base.to_string(), font.clone(), color);
+    let advance = galley
+        .rows
+        .first()
+        .and_then(|row| row.glyphs.first())
+        .map_or(0.0, |glyph| glyph.advance_width);
+    painter.galley(pos, galley, color);
+    for mark in chars {
+        painter.text(
+            pos + Vec2::new(advance, 0.0),
+            Align2::LEFT_TOP,
+            mark.to_string(),
+            font.clone(),
+            color,
+        );
+    }
+}
+
 /// Paint non-default cell backgrounds and foreground over the caller's single base layer.
 pub fn paint(ui: &Ui, rect: Rect, cell: Vec2, snapshot: &Snapshot, style: &PaintStyle) {
     let font_size = style.font.size;
@@ -101,11 +132,11 @@ pub fn paint(ui: &Ui, rect: Rect, cell: Vec2, snapshot: &Snapshot, style: &Paint
             painter.rect_filled(area, 0.0, background);
         }
         if !c.text.trim().is_empty() {
-            painter.text(
+            paint_cell_text(
+                &painter,
                 pos + Vec2::new(0.0, (cell.y - font_size * 1.2).max(0.0) / 2.0),
-                Align2::LEFT_TOP,
                 &c.text,
-                style.font.clone(),
+                &style.font,
                 color(if c.selected {
                     style.selection_foreground
                 } else {
@@ -139,11 +170,11 @@ pub fn paint(ui: &Ui, rect: Rect, cell: Vec2, snapshot: &Snapshot, style: &Paint
         painter.rect_filled(area, 0.0, color(style.cursor));
         if snapshot.cursor_shape == CursorStyle::Block {
             if let Some(c) = snapshot.cells.iter().find(|c| c.row == row && c.col == col) {
-                painter.text(
+                paint_cell_text(
+                    &painter,
                     pos + Vec2::new(0.0, (cell.y - font_size * 1.2).max(0.0) / 2.0),
-                    Align2::LEFT_TOP,
                     &c.text,
-                    style.font.clone(),
+                    &style.font,
                     color(c.background),
                 );
             }
@@ -154,6 +185,56 @@ pub fn paint(ui: &Ui, rect: Rect, cell: Vec2, snapshot: &Snapshot, style: &Paint
 #[cfg(test)]
 mod font_tests {
     use super::*;
+
+    #[test]
+    fn latin_accents_and_combining_marks_fit_one_terminal_cell() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts(None));
+        let origin = Pos2::new(30.0, 30.0);
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let font = FontId::monospace(14.0);
+                ctx.fonts(|fonts| {
+                    for c in "áéíóúàèìòùäëïöüñç\u{301}\u{308}\u{303}".chars() {
+                        assert!(fonts.has_glyph(&font, c), "Missing accent {c}");
+                    }
+                });
+                paint_cell_text(
+                    ui.painter(),
+                    origin,
+                    "e\u{301}\u{308}",
+                    &font,
+                    Color32::WHITE,
+                );
+            });
+        });
+        let glyphs: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(text)
+                    if ["e", "\u{301}", "\u{308}"].contains(&text.galley.job.text.as_str()) =>
+                {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(glyphs.len(), 3);
+        assert_eq!(
+            glyphs[1].pos, glyphs[2].pos,
+            "Marks must share the same base anchor"
+        );
+        for mark in &glyphs[1..] {
+            let glyph = mark.galley.rows[0].glyphs[0];
+            let left = mark.pos.x + glyph.pos.x + glyph.uv_rect.offset.x;
+            let right = left + glyph.uv_rect.size.x;
+            assert!(
+                left >= origin.x && right <= origin.x + 9.0,
+                "Accent ink must remain above the base cell: {left}..{right}"
+            );
+        }
+    }
 
     #[test]
     fn bundled_font_renders_powerlevel10k_icons_without_system_fonts() {
