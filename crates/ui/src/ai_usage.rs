@@ -33,7 +33,11 @@ pub fn ai_usage_panel(
     busy: bool,
     view: &mut AiUsageView,
     colors: &ThemeColors,
+    bindings: &[kiterm_keybindings::Binding],
 ) -> AiUsageResponse {
+    if view.year != Local::now().year() {
+        view.period = 0;
+    }
     let mut response = AiUsageResponse::default();
     let max_height = (ctx.screen_rect().height() * 0.65).max(100.0);
     egui::TopBottomPanel::bottom(egui::Id::new(("ai-usage-panel",ctx.viewport_id())))
@@ -48,7 +52,7 @@ pub fn ai_usage_panel(
                 ui.label(RichText::new("LOCAL · READ ONLY").small().color(super::color(colors.muted)));
                 if busy { ui.spinner(); ui.weak("Reading usage…"); }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui| {
-                    response.close = ui.small_button("Close").on_hover_text("Toggle AI usage · ⌘J").clicked();
+                    response.close = ui.small_button("Close").on_hover_text(kiterm_keybindings::action_hint(bindings, &[kiterm_keybindings::Action::ToggleAiUsage], "Toggle AI usage")).clicked();
                     response.refresh = ui.add_enabled(!busy,egui::Button::new("Refresh").small()).clicked();
                     if let Some(at)=snapshot.collected_at { ui.weak(at.format("Updated %H:%M:%S").to_string()); }
                 });
@@ -60,7 +64,9 @@ pub fn ai_usage_panel(
                     for provider in Provider::ALL { ui.selectable_value(&mut view.provider,Some(provider),provider.name()); }
                     ui.separator();
                     for (days,label) in [(1,"Today"),(7,"7 days"),(30,"30 days"),(0,"Year")] {
-                        ui.selectable_value(&mut view.period,days,label);
+                        if ui.selectable_value(&mut view.period,days,label).clicked() && days != 0 {
+                            view.year = Local::now().year();
+                        }
                     }
                 });
                 let today=Local::now().date_naive();
@@ -117,9 +123,9 @@ pub fn ai_usage_panel(
                 let mut activity = |ui: &mut egui::Ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Activity").strong());
-                        if ui.small_button("‹").clicked() { view.year=(view.year-1).max(2000); }
+                        if ui.small_button("‹").clicked() { view.year=(view.year-1).max(2000); view.period=0; }
                         ui.monospace(view.year.to_string());
-                        if ui.add_enabled(view.year<today.year(),egui::Button::new("›").small()).clicked() {view.year+=1;}
+                        if ui.add_enabled(view.year<today.year(),egui::Button::new("›").small()).clicked() {view.year+=1; view.period=0;}
                         ui.selectable_value(&mut view.records_heatmap,false,"Tokens");
                         ui.selectable_value(&mut view.records_heatmap,true,"Records");
                         ui.weak("One square per day · local time");
@@ -128,8 +134,8 @@ pub fn ai_usage_panel(
                         heatmap(ui,view.year,today,&days,view.records_heatmap,colors);
                     });
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Last 30 days · tokens").small().weak());
-                    daily_chart(ui,today,&days,colors);
+                    ui.label(RichText::new(format!("{start} – {end} · tokens")).small().weak());
+                    daily_chart(ui,start,end,&days,colors);
                 };
                 let models_section = |ui: &mut egui::Ui| {
                     ui.label(RichText::new("Models · selected period").strong());
@@ -332,25 +338,28 @@ fn heatmap(
 }
 fn daily_chart(
     ui: &mut egui::Ui,
-    today: NaiveDate,
+    start: NaiveDate,
+    end: NaiveDate,
     days: &BTreeMap<NaiveDate, kiterm_platform::ai_usage::Totals>,
     colors: &ThemeColors,
 ) {
-    let values: Vec<_> = (0..30)
-        .rev()
-        .filter_map(|n| today.checked_sub_days(Days::new(n)))
+    let values: Vec<_> = (0..=(end - start).num_days().max(-1))
+        .filter_map(|n| start.checked_add_days(Days::new(n as u64)))
         .map(|d| (d, days.get(&d).map_or(0, |v| v.tokens.total())))
         .collect();
     let max = values.iter().map(|(_, v)| *v).max().unwrap_or(0).max(1);
     let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
-    let step = area.width() / 30.0;
+    let step = area.width() / values.len().max(1) as f32;
     for (i, (day, value)) in values.iter().enumerate() {
         let rect = Rect::from_min_max(
             Pos2::new(
                 area.left() + i as f32 * step,
                 area.bottom() - (*value as f64 / max as f64) as f32 * area.height(),
             ),
-            Pos2::new(area.left() + (i + 1) as f32 * step - 2.0, area.bottom()),
+            Pos2::new(
+                area.left() + (i + 1) as f32 * step - (step * 0.2).min(2.0),
+                area.bottom(),
+            ),
         );
         ui.painter()
             .rect_filled(rect, 0.0, super::color(colors.accent));
@@ -393,7 +402,7 @@ mod tests {
             },
             |ctx| {
                 crate::status_footer(ctx, &[], "clock", "clock", &colors);
-                ai_usage_panel(ctx, &Snapshot::default(), false, &mut view, &colors);
+                ai_usage_panel(ctx, &Snapshot::default(), false, &mut view, &colors, &[]);
                 let id = egui::Id::new(("ai-usage-panel", ctx.viewport_id()));
                 let rect = egui::containers::panel::PanelState::load(ctx, id)
                     .unwrap()
@@ -443,7 +452,7 @@ mod tests {
                         ctx.data_mut(|d| d.insert_persisted(id, state));
                     }
                     crate::status_footer(ctx, &[], "clock", "clock", &colors);
-                    ai_usage_panel(ctx, &snapshot, false, &mut view, &colors);
+                    ai_usage_panel(ctx, &snapshot, false, &mut view, &colors, &[]);
                 },
             );
         }
@@ -535,5 +544,162 @@ mod tests {
                 "Progress text must not be clipped: {label:?}"
             );
         }
+    }
+    #[test]
+    fn daily_token_chart_respects_selected_dates_and_complete_leap_years() {
+        use kiterm_platform::ai_usage::{Tokens, Totals};
+        let start = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        for length in [1u64, 7, 30, 365, 366] {
+            let end = start.checked_add_days(Days::new(length - 1)).unwrap();
+            let mut days: BTreeMap<_, _> = (0..length)
+                .map(|n| {
+                    (
+                        start.checked_add_days(Days::new(n)).unwrap(),
+                        Totals {
+                            tokens: Tokens {
+                                input: 2,
+                                output: 1,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
+            for date in [
+                start.checked_sub_days(Days::new(1)).unwrap(),
+                end.checked_add_days(Days::new(1)).unwrap(),
+            ] {
+                days.insert(
+                    date,
+                    Totals {
+                        tokens: Tokens {
+                            input: 999,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                );
+            }
+            let colors = ThemeColors::default();
+            let ctx = egui::Context::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| daily_chart(ui, start, end, &days, &colors));
+                },
+            );
+            let bars: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(rect) if rect.fill == super::super::color(colors.accent) => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bars.len(), length as usize);
+            assert!(
+                bars.iter()
+                    .all(|bar| bar.width() > 0.0 && bar.height() == 38.0),
+                "Out-of-period totals must not affect scaling; year bars must remain positive"
+            );
+        }
+    }
+    #[test]
+    fn chart_caption_and_year_selection_follow_active_presets() {
+        fn render(
+            ctx: &egui::Context,
+            view: &mut AiUsageView,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1200.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    ai_usage_panel(
+                        ctx,
+                        &Snapshot::default(),
+                        false,
+                        view,
+                        &ThemeColors::default(),
+                        &[],
+                    );
+                },
+            )
+        }
+        let ctx = egui::Context::default();
+        let mut view = AiUsageView::default();
+        let today = Local::now().date_naive();
+        for period in [1u16, 7, 30, 0] {
+            view.period = period;
+            let mut output = egui::FullOutput::default();
+            for _ in 0..2 {
+                output = render(&ctx, &mut view, vec![]);
+            }
+            let start = if period == 0 {
+                NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap()
+            } else {
+                today
+                    .checked_sub_days(Days::new(u64::from(period - 1)))
+                    .unwrap()
+            };
+            assert!(!text_rects(&output, &format!("{start} – {today} · tokens")).is_empty());
+        }
+        view.period = 30;
+        let output = render(&ctx, &mut view, vec![]);
+        let previous = text_rects(&output, "‹")[0].center();
+        for pressed in [true, false] {
+            render(
+                &ctx,
+                &mut view,
+                vec![
+                    egui::Event::PointerMoved(previous),
+                    egui::Event::PointerButton {
+                        pos: previous,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(view.year, today.year() - 1);
+        assert_eq!(view.period, 0);
+        let output = render(&ctx, &mut view, vec![]);
+        assert!(!text_rects(
+            &output,
+            &format!("{}-01-01 – {}-12-31 · tokens", view.year, view.year)
+        )
+        .is_empty());
+        let button = text_rects(&output, "7 days")[0].center();
+        for pressed in [true, false] {
+            render(
+                &ctx,
+                &mut view,
+                vec![
+                    egui::Event::PointerMoved(button),
+                    egui::Event::PointerButton {
+                        pos: button,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(view.year, today.year());
+        assert_eq!(view.period, 7);
+        let output = render(&ctx, &mut view, vec![]);
+        let start = today.checked_sub_days(Days::new(6)).unwrap();
+        assert!(!text_rects(&output, &format!("{start} – {today} · tokens")).is_empty());
     }
 }

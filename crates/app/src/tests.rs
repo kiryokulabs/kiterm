@@ -2349,3 +2349,885 @@ fn git_panel_shortcut_detects_active_path_and_preserves_independent_sessions() {
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn sidebar_drag_reorders_and_persists_without_switching_or_restarting_workspaces() {
+    fn drag(app: &mut App, ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) {
+        frame(app, ctx, vec![Event::PointerMoved(from)], Modifiers::NONE);
+        frame(
+            app,
+            ctx,
+            vec![Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+            Modifiers::NONE,
+        );
+        frame(
+            app,
+            ctx,
+            vec![Event::PointerMoved(from + egui::vec2(12.0, 0.0))],
+            Modifiers::NONE,
+        );
+        frame(app, ctx, vec![Event::PointerMoved(to)], Modifiers::NONE);
+        frame(
+            app,
+            ctx,
+            vec![Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            Modifiers::NONE,
+        );
+        frame(app, ctx, vec![], Modifiers::NONE);
+    }
+    let (mut app, ctx, dir) = fixture();
+    let a = app.manager.active_workspace.unwrap();
+    let b = app.manager.create("B".into(), dir.clone());
+    let c = app.manager.create("C".into(), dir.clone());
+    app.manager.select(b);
+    app.reconcile(&ctx);
+    let pids: HashMap<_, _> = app
+        .sessions
+        .iter()
+        .map(|(id, s)| (*id, s.process_id()))
+        .collect();
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let labels = painted_text(&output);
+    let a_rect = labels.iter().find(|(name, _)| name == "A").unwrap().1;
+    let b_rect = labels.iter().find(|(name, _)| name == "B").unwrap().1;
+    let c_rect = labels.iter().find(|(name, _)| name == "C").unwrap().1;
+    assert!(
+        b_rect.center().y - a_rect.center().y <= 28.0,
+        "Sidebar rows must be compact"
+    );
+    let galley = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "A" => Some(&text.galley),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(galley.job.sections[0].format.font_id.size, 12.0);
+    assert_eq!(
+        galley.job.sections[0].format.font_id.family,
+        egui::FontFamily::Name("sidebar-bold".into())
+    );
+    drag(
+        &mut app,
+        &ctx,
+        a_rect.center(),
+        c_rect.center() + egui::vec2(0.0, 6.0),
+    );
+    assert_eq!(
+        app.manager
+            .workspaces
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>(),
+        vec![b, c, a]
+    );
+    assert_eq!(app.manager.active_workspace, Some(b));
+    let restored = kiterm_persistence::load(&app.state_path).unwrap().unwrap();
+    assert_eq!(
+        restored
+            .manager
+            .workspaces
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>(),
+        vec![b, c, a]
+    );
+    assert_eq!(restored.manager.active_workspace, Some(b));
+    for (id, pid) in &pids {
+        assert_eq!(app.sessions[id].process_id(), *pid);
+    }
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let labels = painted_text(&output);
+    let a_pos = labels
+        .iter()
+        .find(|(name, _)| name == "A")
+        .unwrap()
+        .1
+        .center();
+    let b_pos = labels
+        .iter()
+        .find(|(name, _)| name == "B")
+        .unwrap()
+        .1
+        .center()
+        - egui::vec2(0.0, 6.0);
+    drag(&mut app, &ctx, a_pos, b_pos);
+    assert_eq!(
+        app.manager
+            .workspaces
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>(),
+        vec![a, b, c]
+    );
+    assert_eq!(app.manager.active_workspace, Some(b));
+    drag(&mut app, &ctx, b_pos, egui::pos2(900.0, 500.0));
+    assert_eq!(
+        app.manager
+            .workspaces
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>(),
+        vec![a, b, c]
+    );
+    for (id, pid) in &pids {
+        assert_eq!(app.sessions[id].process_id(), *pid);
+    }
+    key(&mut app, &ctx, Key::Num1, cmd());
+    assert_eq!(app.manager.active_workspace, Some(a));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sidebar_tooltip_tracks_custom_toml_reload_and_does_not_restore_removed_shortcuts() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    ctx.style_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.tooltip_grace_time = 0.0;
+    });
+    let mut config = app.preferences.clone();
+    config
+        .keybindings
+        .iter_mut()
+        .find(|b| b.action == Action::ToggleSidebar)
+        .unwrap()
+        .shortcut = "Option+Cmd+b".into();
+    config.save(&app.config_path).unwrap();
+    app.reload_configuration(&ctx).unwrap();
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let icon = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(rect)
+                if rect.rect.size() == egui::vec2(12.0, 10.0)
+                    && rect.rect.right() < app.preferences.sidebar_width =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .unwrap();
+    let mut output = egui::FullOutput::default();
+    for _ in 0..6 {
+        output = frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerMoved(icon.center())],
+            Modifiers::NONE,
+        );
+    }
+    assert!(painted_text(&output)
+        .iter()
+        .any(|(s, _)| s == "Toggle sidebar · Option+Cmd+b"));
+    assert!(!painted_text(&output).iter().any(|(s, _)| s.contains("⌘B")));
+    config
+        .keybindings
+        .retain(|b| b.action != Action::ToggleSidebar);
+    config.save(&app.config_path).unwrap();
+    app.reload_configuration(&ctx).unwrap();
+    for _ in 0..6 {
+        output = frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerMoved(icon.center())],
+            Modifiers::NONE,
+        );
+    }
+    let labels = painted_text(&output);
+    assert!(labels.iter().any(|(s, _)| s == "Toggle sidebar"));
+    assert!(!labels.iter().any(|(s, _)| s.contains("Option+Cmd+b")));
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn holding_workspace_modifiers_shows_hints_without_switching_or_restarting_sessions() {
+    let (mut app, ctx, dir) = fixture();
+    let a = app.manager.active_workspace.unwrap();
+    let b = app.manager.create("B".into(), dir.clone());
+    app.reconcile(&ctx);
+    let pids: HashMap<_, _> = app
+        .sessions
+        .iter()
+        .map(|(id, s)| (*id, s.process_id()))
+        .collect();
+    let sidebar_width = app.preferences.sidebar_width;
+    let sidebar_labels = |output: &egui::FullOutput| {
+        painted_text(output)
+            .into_iter()
+            .filter(|(_, rect)| {
+                rect.right() <= sidebar_width && rect.bottom() < 800.0 - kiterm_ui::FOOTER_HEIGHT
+            })
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+    };
+    let output = frame(&mut app, &ctx, vec![], cmd());
+    let labels = sidebar_labels(&output);
+    assert!(labels.iter().any(|text| text == "1"));
+    assert!(labels.iter().any(|text| text == "2"));
+    assert_eq!(app.manager.active_workspace, Some(b));
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(!sidebar_labels(&output)
+        .iter()
+        .any(|text| text == "1" || text == "2"));
+    let mut config = app.preferences.clone();
+    for binding in &mut config.keybindings {
+        if let Action::SelectWorkspace(n) = binding.action {
+            binding.shortcut = format!("Option+{n}");
+        }
+    }
+    app.accept_configuration(config, &ctx).unwrap();
+    let output = frame(&mut app, &ctx, vec![], cmd());
+    assert!(!sidebar_labels(&output)
+        .iter()
+        .any(|text| text == "1" || text == "2"));
+    let output = frame(&mut app, &ctx, vec![], Modifiers::ALT);
+    assert!(sidebar_labels(&output).iter().any(|text| text == "1"));
+    assert_eq!(app.manager.active_workspace, Some(b));
+    key(&mut app, &ctx, Key::Num1, Modifiers::ALT);
+    assert_eq!(app.manager.active_workspace, Some(a));
+    for (id, pid) in pids {
+        assert_eq!(app.sessions[&id].process_id(), pid);
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn collapsed_sidebar_selects_workspaces_preserves_sessions_and_shows_custom_number_hints() {
+    let (mut app, ctx, dir) = fixture();
+    let original_width = app.content_bounds.x;
+    let a = app.manager.active_workspace.unwrap();
+    app.manager.create("B".into(), dir.clone());
+    app.reconcile(&ctx);
+    let pids: HashMap<_, _> = app
+        .sessions
+        .iter()
+        .map(|(id, s)| (*id, s.process_id()))
+        .collect();
+    app.preferences.sidebar_visible = false;
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert_eq!(app.content_bounds.x, 44.0);
+    let icons: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(rect)
+                if rect.rect.left() < 44.0 && rect.rect.size() == egui::vec2(12.0, 9.0) =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(icons.len(), 2);
+    click(&mut app, &ctx, icons[0].center());
+    assert_eq!(app.manager.active_workspace, Some(a));
+    assert!(!app.preferences.sidebar_visible);
+    let labels = |output: &egui::FullOutput| {
+        painted_text(output)
+            .into_iter()
+            .filter(|(_, rect)| {
+                rect.right() <= 44.0 && rect.bottom() < 800.0 - kiterm_ui::FOOTER_HEIGHT
+            })
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+    };
+    let output = frame(&mut app, &ctx, vec![], cmd());
+    assert!(labels(&output).iter().any(|s| s == "1"));
+    assert!(labels(&output).iter().any(|s| s == "2"));
+    let mut config = app.preferences.clone();
+    for binding in &mut config.keybindings {
+        if let Action::SelectWorkspace(n) = binding.action {
+            binding.shortcut = format!("Option+{n}");
+        }
+    }
+    app.accept_configuration(config, &ctx).unwrap();
+    let output = frame(&mut app, &ctx, vec![], cmd());
+    assert!(!labels(&output).iter().any(|s| s == "1" || s == "2"));
+    let output = frame(&mut app, &ctx, vec![], Modifiers::ALT);
+    assert!(labels(&output).iter().any(|s| s == "1"));
+    assert!(labels(&output).iter().any(|s| s == "2"));
+    let toggle = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(rect)
+                if rect.rect.left() < 44.0 && rect.rect.size() == egui::vec2(12.0, 10.0) =>
+            {
+                Some(rect.rect.center())
+            }
+            _ => None,
+        })
+        .unwrap();
+    click(&mut app, &ctx, toggle);
+    assert!(app.preferences.sidebar_visible);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert_eq!(app.content_bounds.x, original_width);
+    assert_eq!(app.manager.active_workspace, Some(a));
+    for (id, pid) in pids {
+        assert_eq!(app.sessions[&id].process_id(), pid);
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn collapsed_sidebar_paints_to_the_terminal_boundary_without_a_clipped_gap() {
+    let (mut app, ctx, dir) = fixture();
+    app.preferences.sidebar_visible = false;
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let boundary = app.content_bounds.x;
+    assert_eq!(boundary, 44.0);
+    let background = ui_color(app.appearance.sidebar);
+    let fills: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect)
+                if rect.fill == background
+                    && rect.rect.left() == 0.0
+                    && rect.rect.height() > 100.0 =>
+            {
+                Some(rect.rect.intersect(clipped.clip_rect))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.len(), 1);
+    assert_eq!(
+        fills[0].right(),
+        boundary,
+        "The rail fill must reach the content edge after clipping"
+    );
+    let visible_separators: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect)
+                if rect.stroke.width > 0.0
+                    && (rect.rect.left() + rect.stroke.width / 2.0 - boundary).abs() < 2.0
+                    && rect.rect.height() > 3.0 =>
+            {
+                Some((
+                    rect.rect.left() + rect.stroke.width / 2.0,
+                    rect.stroke.width,
+                    clipped.clip_rect,
+                ))
+            }
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.width > 0.0
+                    && (points[0].x - points[1].x).abs() < 0.1
+                    && (points[0].x - boundary).abs() < 2.0
+                    && (points[0].y - points[1].y).abs() > 3.0 =>
+            {
+                Some((points[0].x, stroke.width, clipped.clip_rect))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(visible_separators.len(), 1);
+    let (x, width, clip) = visible_separators[0];
+    assert_eq!(width, 1.0);
+    assert_eq!(x + width / 2.0, boundary);
+    assert!(
+        clip.right() >= boundary,
+        "The separator must actually be visible, not outside the clip"
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pane_find_searches_scrollback_and_does_not_send_query_or_enter_to_the_shell() {
+    let (mut app, ctx, dir) = fixture();
+    app.action(Action::SplitRight, &ctx);
+    let id = app.active_terminal().unwrap();
+    let pid = app.sessions[&id].process_id();
+    app.sessions.get_mut(&id).unwrap().write(b"stty -echo; printf '\\nFIND_NEEDLE\\nFIND_NEEDLE\\nSEARCH_READY\\n'; read value; printf 'CAPTURED:%s\\n' \"$value\"\r").unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&id]).contains("SEARCH_READY")
+    });
+    key(&mut app, &ctx, Key::F, cmd());
+    assert!(app.searches.contains_key(&id));
+    let rect = app.searches[&id].rect.unwrap();
+    let pane = app
+        .geometry()
+        .panes
+        .iter()
+        .find(|(pane, _)| Some(*pane) == app.active_pane())
+        .unwrap()
+        .1;
+    assert!(rect.left() >= pane.x);
+    assert!(
+        rect.right() <= pane.x + pane.width,
+        "search {rect:?}, pane {pane:?}"
+    );
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("FIND_NEEDLE".into())],
+        Modifiers::NONE,
+    );
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert_eq!(app.searches[&id].query, "FIND_NEEDLE");
+    assert_eq!(
+        app.sessions[&id].selected_text().unwrap(),
+        Some("FIND_NEEDLE".into())
+    );
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        app.sessions[&id].selected_text().unwrap(),
+        Some("FIND_NEEDLE".into())
+    );
+    assert!(app.searches.contains_key(&id));
+    key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    assert!(!app.searches.contains_key(&id));
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("actual-shell-value".into())],
+        Modifiers::NONE,
+    );
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    until(&mut app, |app| {
+        text(&app.sessions[&id]).contains("CAPTURED:actual-shell-value")
+    });
+    assert_eq!(app.sessions[&id].process_id(), pid);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn ssh_header_tracks_foreground_destination_and_restores_local_path() {
+    let Some(ssh) = ["/usr/bin/ssh", "/bin/ssh"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
+    else {
+        eprintln!("SSH executable unavailable; native foreground check skipped");
+        return;
+    };
+    let (mut app, ctx, dir) = fixture();
+    let id = app.active_terminal().unwrap();
+    let pid = app.sessions[&id].process_id();
+    // Real SSH argv/process-group test without a network connection or credentials.
+    let command = format!(
+        "{ssh} -F /dev/null -o 'ProxyCommand=/bin/sleep 3' -o BatchMode=yes root@192.0.2.1\r"
+    );
+    app.sessions
+        .get_mut(&id)
+        .unwrap()
+        .write(command.as_bytes())
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions[&id].remote_destination().as_deref() == Some("root@192.0.2.1")
+    });
+    app.refresh_directories(&ctx, true);
+    let tab = app
+        .manager
+        .active()
+        .unwrap()
+        .active_pane()
+        .unwrap()
+        .active_tab()
+        .unwrap();
+    assert_eq!(tab.remote.as_deref(), Some("root@192.0.2.1"));
+    assert_eq!(
+        tab.directory.canonicalize().unwrap(),
+        dir.canonicalize().unwrap()
+    );
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(painted_text(&output)
+        .iter()
+        .any(|(s, _)| s == "root@192.0.2.1"));
+    let restored = kiterm_persistence::load(&app.state_path).unwrap().unwrap();
+    assert!(restored
+        .manager
+        .active()
+        .unwrap()
+        .active_pane()
+        .unwrap()
+        .active_tab()
+        .unwrap()
+        .remote
+        .is_none());
+    until(&mut app, |app| {
+        app.sessions[&id].remote_destination().is_none()
+    });
+    app.refresh_directories(&ctx, true);
+    assert!(app
+        .manager
+        .active()
+        .unwrap()
+        .active_pane()
+        .unwrap()
+        .active_tab()
+        .unwrap()
+        .remote
+        .is_none());
+    assert_eq!(app.sessions[&id].process_id(), pid);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn find_is_terminal_local_and_does_not_capture_input_after_switching_panes() {
+    let (mut app, ctx, dir) = fixture();
+    let first = app.active_terminal().unwrap();
+    app.action(Action::SplitRight, &ctx);
+    let second = app.active_terminal().unwrap();
+    key(&mut app, &ctx, Key::F, cmd());
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("only-second".into())],
+        Modifiers::NONE,
+    );
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert_eq!(app.searches[&second].query, "only-second");
+    assert!(!app.searches.contains_key(&first));
+
+    app.action(Action::FocusLeft, &ctx);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert_eq!(app.active_terminal(), Some(first));
+    assert!(!app.searches[&second].editing);
+    assert!(!app.searches[&second].focus);
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("echo FIRST_PANE_ALIVE".into())],
+        Modifiers::NONE,
+    );
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    until(&mut app, |app| {
+        text(&app.sessions[&first]).contains("FIRST_PANE_ALIVE")
+    });
+
+    app.action(Action::FocusRight, &ctx);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert_eq!(app.active_terminal(), Some(second));
+    assert_eq!(app.searches[&second].query, "only-second");
+    let mut input = vec![Event::Text("normal terminal text".into())];
+    app.capture_events(&mut input);
+    assert!(input.is_empty());
+    assert_eq!(
+        app.terminal_events,
+        vec![Event::Text("normal terminal text".into())]
+    );
+    key(&mut app, &ctx, Key::F, cmd());
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(app.searches[&second].editing || app.searches[&second].focus);
+    app.action(Action::NewTab, &ctx);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(!app.searches.contains_key(&app.active_terminal().unwrap()));
+    assert_eq!(app.searches[&second].query, "only-second");
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn find_controls_have_small_centered_aligned_vector_icons() {
+    let (mut app, ctx, dir) = fixture();
+    key(&mut app, &ctx, Key::F, cmd());
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let id = app.active_terminal().unwrap();
+    let bounds = app.searches[&id].rect.unwrap();
+    let mut arrows = Vec::new();
+    let mut cross = Vec::new();
+    for shape in &output.shapes {
+        match &shape.shape {
+            egui::Shape::Path(path) if path.points.len() == 3 => {
+                let rect = egui::Rect::from_points(&path.points);
+                if bounds.contains_rect(rect) && rect.size() == egui::vec2(6.0, 3.0) {
+                    arrows.push(rect.center());
+                }
+            }
+            egui::Shape::LineSegment { points, .. } => {
+                let rect = egui::Rect::from_points(points);
+                if bounds.contains_rect(rect) && rect.size() == egui::vec2(5.0, 5.0) {
+                    cross.push(rect.center());
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(arrows.len(), 2);
+    assert_eq!(cross.len(), 2);
+    assert_eq!(cross[0], cross[1]);
+    assert_eq!(arrows[0].y, arrows[1].y);
+    assert_eq!(arrows[1].y, cross[0].y);
+    assert_eq!(arrows[1].x - arrows[0].x, cross[0].x - arrows[1].x);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn terminal_double_click_selects_word_and_triple_click_selects_line() {
+    let (mut app, ctx, dir) = fixture();
+    let id = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&id)
+        .unwrap()
+        .write("stty -echo; printf '\\033[2J\\033[Halpha café omega\\n'\r".as_bytes())
+        .unwrap();
+    until(&mut app, |app| {
+        let s = app.sessions[&id].snapshot().unwrap();
+        s.cells
+            .iter()
+            .filter(|c| c.row == 0)
+            .map(|c| c.text.as_str())
+            .collect::<String>()
+            .starts_with("alpha café omega")
+    });
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let pos = painted_text(&output)
+        .iter()
+        .find(|(t, _)| t == "f")
+        .unwrap()
+        .1
+        .center();
+    click(&mut app, &ctx, pos);
+    click(&mut app, &ctx, pos);
+    assert_eq!(
+        app.sessions[&id].selected_text().unwrap().as_deref(),
+        Some("café")
+    );
+    click(&mut app, &ctx, pos);
+    assert_eq!(
+        app.sessions[&id]
+            .selected_text()
+            .unwrap()
+            .unwrap()
+            .trim_end(),
+        "alpha café omega"
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn terminal_command_click_requests_browser_only_for_web_links() {
+    let (mut app, ctx, dir) = fixture();
+    let id = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&id)
+        .unwrap()
+        .write(b"stty -echo; printf '\\033[2J\\033[Hhttps://example.org/help\\n'\r")
+        .unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&id]).starts_with("https://example.org/help")
+    });
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let pos = painted_text(&output)
+        .iter()
+        .find(|(t, _)| t == "h")
+        .unwrap()
+        .1
+        .center();
+    click(&mut app, &ctx, pos);
+    let normal = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(!normal
+        .platform_output
+        .commands
+        .iter()
+        .any(|c| matches!(c, egui::OutputCommand::OpenUrl(_))));
+    frame(&mut app, &ctx, vec![Event::PointerMoved(pos)], cmd());
+    let mut urls = Vec::new();
+    for pressed in [true, false] {
+        let output = frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: cmd(),
+            }],
+            cmd(),
+        );
+        for command in output.platform_output.commands {
+            if let egui::OutputCommand::OpenUrl(url) = command {
+                urls.push(url.url);
+            }
+        }
+    }
+    assert_eq!(urls, ["https://example.org/help"]);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dropped_paths_go_to_the_target_pane_as_quoted_arguments_without_enter() {
+    let (mut app, ctx, dir) = fixture();
+    let target = app.active_terminal().unwrap();
+    app.sessions.get_mut(&target).unwrap().write(b"stty -echo; printf '\\033[2J\\033[HDROP_READY\\n'; IFS= read -r line; eval \"set -- $line\"; printf 'ARG:%s\\n' \"$@\"\r").unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&target]).starts_with("DROP_READY")
+    });
+    app.action(Action::SplitRight, &ctx);
+    let other = app.active_terminal().unwrap();
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let rect = app.geometry().panes[0].1;
+    let pos = egui::pos2(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+    let paths = ["/tmp/a b.txt", "/tmp/quo'te;$().txt", "/tmp/café.txt"];
+    let mut raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 800.0),
+        )),
+        events: vec![Event::PointerMoved(pos)],
+        dropped_files: paths
+            .iter()
+            .map(|p| egui::DroppedFile {
+                path: Some(PathBuf::from(p)),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    app.capture_events(&mut raw.events);
+    let _ = ctx.run(raw, |ctx| app.draw(ctx));
+    assert_eq!(app.active_terminal(), Some(target));
+    assert!(!text(&app.sessions[&target]).contains("ARG:"));
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    until(&mut app, |app| {
+        paths
+            .iter()
+            .all(|p| text(&app.sessions[&target]).contains(&format!("ARG:{p}")))
+    });
+    assert!(!text(&app.sessions[&other]).contains("ARG:"));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn native_composition_accents_option_and_altgr_text_reach_the_pty_once() {
+    let (mut app, ctx, dir) = fixture();
+    let id = app.active_terminal().unwrap();
+    app.sessions.get_mut(&id).unwrap().write(b"stty -echo; printf '\\033[2J\\033[HINPUT_READY\\n'; IFS= read -r value; printf 'VALUE:%s\\n' \"$value\"\r").unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&id]).starts_with("INPUT_READY")
+    });
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(
+        output.platform_output.ime.is_some(),
+        "The native backend must enable IME for terminal input"
+    );
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::Ime(egui::ImeEvent::Enabled),
+            Event::Ime(egui::ImeEvent::Preedit("´".into())),
+        ],
+        Modifiers::NONE,
+    );
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    assert!(!text(&app.sessions[&id]).contains("VALUE:"));
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::Ime(egui::ImeEvent::Commit("é".into())),
+            Event::Ime(egui::ImeEvent::Disabled),
+            Event::Text(" ñ ".into()),
+        ],
+        Modifiers::NONE,
+    );
+    let altgr = Modifiers {
+        ctrl: true,
+        alt: true,
+        ..Modifiers::NONE
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::Key {
+                key: Key::Q,
+                physical_key: Some(Key::Q),
+                pressed: true,
+                repeat: false,
+                modifiers: altgr,
+            },
+            Event::Text("@".into()),
+        ],
+        altgr,
+    );
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("ä".into())],
+        Modifiers::ALT,
+    );
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text(" e\u{301}".into())],
+        Modifiers::NONE,
+    );
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    until(&mut app, |app| {
+        text(&app.sessions[&id]).contains("VALUE:é ñ @ä e\u{301}")
+    });
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pending_composition_does_not_block_or_leak_into_another_pane() {
+    let (mut app, ctx, dir) = fixture();
+    let first = app.active_terminal().unwrap();
+    app.sessions.get_mut(&first).unwrap().write(b"stty -echo; printf '\\033[2J\\033[HCOMPOSE_READY\\n'; IFS= read -r value; printf 'GOT:%s\\n' \"$value\"\r").unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&first]).starts_with("COMPOSE_READY")
+    });
+    app.action(Action::SplitRight, &ctx);
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::Ime(egui::ImeEvent::Enabled),
+            Event::Ime(egui::ImeEvent::Preedit("´".into())),
+        ],
+        Modifiers::NONE,
+    );
+    app.action(Action::FocusLeft, &ctx);
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("correct".into())],
+        Modifiers::NONE,
+    );
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    until(&mut app, |app| {
+        text(&app.sessions[&first]).contains("GOT:correct")
+    });
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Ime(egui::ImeEvent::Commit("STALE".into()))],
+        Modifiers::NONE,
+    );
+    assert!(!text(&app.sessions[&first]).contains("STALE"));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}

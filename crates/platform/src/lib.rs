@@ -2,6 +2,7 @@ pub mod ai_usage;
 pub mod git;
 mod menu;
 pub mod metrics;
+pub mod ssh;
 pub use menu::{SettingsMenu, SettingsMenuAction};
 
 use anyhow::{Context, Result};
@@ -139,6 +140,25 @@ pub fn font(family: &str) -> Option<(Vec<u8>, u32)> {
     db.with_face_data(id, |data, index| (data.to_vec(), index))
 }
 
+/// Resolve a real bold UI face; fall back to the platform sans-serif family.
+pub fn bold_font(family: &str) -> Option<(Vec<u8>, u32)> {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    for family in [fontdb::Family::Name(family), fontdb::Family::SansSerif] {
+        let Some(id) = db.query(&fontdb::Query {
+            families: &[family],
+            weight: fontdb::Weight::BOLD,
+            ..Default::default()
+        }) else {
+            continue;
+        };
+        if db.face(id).is_some_and(|face| face.weight.0 >= 600) {
+            return db.with_face_data(id, |data, index| (data.to_vec(), index));
+        }
+    }
+    None
+}
+
 /// Read the shell's live working directory without depending on prompt escape codes.
 #[cfg(target_os = "macos")]
 pub fn process_directory(pid: u32) -> std::io::Result<PathBuf> {
@@ -200,5 +220,18 @@ mod directory_tests {
             super::process_directory(std::process::id()).unwrap(),
             std::env::current_dir().unwrap().canonicalize().unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod sidebar_font_tests {
+    #[test]
+    fn sidebar_font_uses_a_real_bold_face_when_system_fonts_are_available() {
+        if let Some((bytes, index)) = super::bold_font("") {
+            let mut db = fontdb::Database::new();
+            db.load_font_data(bytes);
+            let face = db.faces().find(|face| face.index == index).unwrap();
+            assert!(face.weight.0 >= 600);
+        }
     }
 }

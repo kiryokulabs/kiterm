@@ -10,6 +10,8 @@ use uuid::Uuid;
 pub struct Tab {
     pub id: Uuid,
     pub name: Option<String>,
+    #[serde(skip)]
+    pub remote: Option<String>,
     pub directory: PathBuf,
 }
 impl Tab {
@@ -17,6 +19,7 @@ impl Tab {
         Self {
             id: Uuid::new_v4(),
             name: None,
+            remote: None,
             directory,
         }
     }
@@ -249,6 +252,26 @@ impl WorkspaceManager {
             false
         }
     }
+    /// Move a workspace before/after another without changing active IDs or sessions.
+    pub fn reorder(&mut self, id: Uuid, target: Uuid, after: bool) -> bool {
+        if id == target {
+            return false;
+        }
+        let Some(from) = self.workspaces.iter().position(|w| w.id == id) else {
+            return false;
+        };
+        let Some(to) = self.workspaces.iter().position(|w| w.id == target) else {
+            return false;
+        };
+        let gap = to + usize::from(after);
+        let insertion = gap - usize::from(from < gap);
+        if insertion == from {
+            return false;
+        }
+        let workspace = self.workspaces.remove(from);
+        self.workspaces.insert(insertion, workspace);
+        true
+    }
     pub fn close(&mut self, id: Uuid) -> bool {
         let Some(index) = self.workspaces.iter().position(|w| w.id == id) else {
             return false;
@@ -448,5 +471,42 @@ mod tests {
         let w = m.active_mut().unwrap();
         w.panes[1].tabs[0].id = w.panes[0].tabs[0].id;
         assert!(m.validate().is_err());
+    }
+    #[test]
+    fn reorder_workspaces_preserves_identity_selection_and_valid_order() {
+        let mut manager = WorkspaceManager::default();
+        let a = manager.create("A".into(), "/tmp".into());
+        let b = manager.create("B".into(), "/tmp".into());
+        let c = manager.create("C".into(), "/tmp".into());
+        manager.select(b);
+        let terminals = manager
+            .workspaces
+            .iter()
+            .flat_map(|w| w.panes.iter().map(|p| p.active_tab))
+            .collect::<HashSet<_>>();
+        assert!(manager.reorder(a, c, true));
+        assert_eq!(
+            manager.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(),
+            vec![b, c, a]
+        );
+        assert!(manager.reorder(a, b, false));
+        assert_eq!(
+            manager.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(),
+            vec![a, b, c]
+        );
+        assert!(!manager.reorder(a, b, false));
+        assert!(!manager.reorder(a, a, true));
+        assert!(!manager.reorder(Uuid::new_v4(), c, true));
+        assert!(!manager.reorder(a, Uuid::new_v4(), false));
+        assert_eq!(manager.active_workspace, Some(b));
+        assert_eq!(
+            manager
+                .workspaces
+                .iter()
+                .flat_map(|w| w.panes.iter().map(|p| p.active_tab))
+                .collect::<HashSet<_>>(),
+            terminals
+        );
+        manager.validate().unwrap();
     }
 }

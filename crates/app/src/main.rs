@@ -1,4 +1,5 @@
 mod input;
+mod search;
 mod settings;
 use anyhow::{Context, Result};
 use egui::{Color32, Event, Rect, Vec2};
@@ -58,7 +59,7 @@ fn run() -> Result<()> {
             .with_title("Kiterm")
             .with_icon(icon.clone())
             .with_transparent(true)
-            .with_inner_size([1180.0, 760.0])
+            .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([640.0, 360.0]),
         ..Default::default()
     };
@@ -177,6 +178,8 @@ struct App {
     pending_workspace_close: Option<(Uuid, bool)>,
     base_font_size: f32,
     terminal_events: Vec<Event>,
+    searches: HashMap<Uuid, search::Search>,
+    ime_preedit: Option<(Uuid, String)>,
     content_bounds: LayoutRect,
     settings: Option<Settings>,
     appearance: ThemeColors,
@@ -232,6 +235,8 @@ impl App {
             dialog: None,
             pending_workspace_close: None,
             terminal_events: Vec::new(),
+            searches: HashMap::new(),
+            ime_preedit: None,
             content_bounds: LayoutRect::default(),
             settings: None,
             appearance,
@@ -619,6 +624,18 @@ impl App {
             kiterm_platform::font(&self.preferences.font_family),
             interface,
         );
+        let mut sidebar_fonts = fonts.families[&egui::FontFamily::Proportional].clone();
+        if let Some((bytes, index)) = kiterm_platform::bold_font(&self.preferences.ui_font_family) {
+            let mut data = egui::FontData::from_owned(bytes);
+            data.index = index;
+            fonts
+                .font_data
+                .insert("sidebar-bold".into(), Arc::new(data));
+            sidebar_fonts.insert(0, "sidebar-bold".into());
+        }
+        fonts
+            .families
+            .insert(egui::FontFamily::Name("sidebar-bold".into()), sidebar_fonts);
         if let Some(family) = preview {
             let mut fallbacks = fonts.families[&egui::FontFamily::Monospace].clone();
             fallbacks.retain(|name| name != "terminal");
@@ -708,6 +725,7 @@ impl App {
             .collect();
         let ids: HashSet<_> = wanted.iter().map(|(id, _)| *id).collect();
         self.sessions.retain(|id, _| ids.contains(id));
+        self.searches.retain(|id, _| ids.contains(id));
         self.scroll_remainder.retain(|id, _| ids.contains(id));
         self.failures.retain(|id, _| ids.contains(id));
         for (id, directory) in wanted {
@@ -757,6 +775,11 @@ impl App {
             kiterm_ui::Command::Action(action) => self.action(action, ctx),
             kiterm_ui::Command::SidebarWidth(width) => {
                 self.preferences.sidebar_width = width.clamp(150.0, 500.0);
+            }
+            kiterm_ui::Command::MoveWorkspace { id, target, after } => {
+                if self.manager.reorder(id, target, after) {
+                    self.persist();
+                }
             }
             kiterm_ui::Command::SelectWorkspace(id) => {
                 self.manager.select(id);
@@ -843,6 +866,11 @@ impl App {
                 for tab in &mut pane.tabs {
                     if let Some(session) = self.sessions.get(&tab.id).filter(|s| s.exited.is_none())
                     {
+                        let remote = session.remote_destination();
+                        if tab.remote != remote {
+                            tab.remote = remote;
+                            changed = true;
+                        }
                         if let Some(pid) = session.process_id() {
                             if let Ok(directory) = kiterm_platform::process_directory(pid) {
                                 if directory.is_absolute() && directory != tab.directory {
@@ -864,6 +892,13 @@ impl App {
         ctx.request_repaint();
         use Action::*;
         match action {
+            Find => {
+                if let Some(id) = self.active_terminal() {
+                    let search = self.searches.entry(id).or_default();
+                    search.focus = true;
+                }
+                return;
+            }
             ToggleAiUsage => {
                 self.ai_panel_visible = !self.ai_panel_visible;
             }
@@ -1256,6 +1291,12 @@ impl App {
         let focused =
             self.active_pane() == Some(id) && ui.input(|i| i.viewport().focused.unwrap_or(true));
         let blocked = self.blocked();
+        let terminal_input = focused
+            && !blocked
+            && !self
+                .searches
+                .get(&terminal_id)
+                .is_some_and(|s| s.editing || s.focus);
         let Some(session) = self.sessions.get_mut(&terminal_id) else {
             return;
         };
@@ -1285,6 +1326,26 @@ impl App {
                 )
             };
             if !blocked {
+                if response.clicked_by(egui::PointerButton::Primary)
+                    && ui.input(|i| i.modifiers.command)
+                {
+                    if let Some(p) = response.interact_pointer_pos() {
+                        let (r, c) = point(p);
+                        if let Some(url) = session.link_at(r, c)? {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
+                    }
+                } else if response.triple_clicked_by(egui::PointerButton::Primary) {
+                    if let Some(p) = response.interact_pointer_pos() {
+                        let (r, c) = point(p);
+                        session.select_line(r, c)?;
+                    }
+                } else if response.double_clicked_by(egui::PointerButton::Primary) {
+                    if let Some(p) = response.interact_pointer_pos() {
+                        let (r, c) = point(p);
+                        session.select_word(r, c)?;
+                    }
+                }
                 if response.drag_started() {
                     if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
                         let (r, c) = point(p);
@@ -1347,11 +1408,45 @@ impl App {
                     cursor: self.appearance.cursor.0,
                 },
             );
+            if terminal_input && session.exited.is_none() {
+                let (row, col) = snapshot.cursor.unwrap_or((0, 0));
+                let cursor_pos = area.min + egui::vec2(col as f32 * cell.x, row as f32 * cell.y);
+                ui.output_mut(|output| {
+                    output.ime = Some(egui::output::IMEOutput {
+                        rect: area,
+                        cursor_rect: Rect::from_min_size(cursor_pos, egui::vec2(1.0, cell.y)),
+                    });
+                });
+                if let Some((target, text)) = &self.ime_preedit {
+                    if *target == terminal_id && !text.is_empty() {
+                        let galley = ui.painter().layout_no_wrap(
+                            text.clone(),
+                            egui::FontId::monospace(self.preferences.font_size),
+                            ui_color(self.appearance.foreground),
+                        );
+                        let preedit = Rect::from_min_size(cursor_pos, galley.size());
+                        let painter = ui.painter().with_clip_rect(area);
+                        painter.rect_filled(preedit, 0.0, ui_color(self.appearance.background));
+                        painter.galley(cursor_pos, galley, ui_color(self.appearance.foreground));
+                        painter.line_segment(
+                            [preedit.left_bottom(), preedit.right_bottom()],
+                            egui::Stroke::new(1.0, ui_color(self.appearance.foreground)),
+                        );
+                    }
+                }
+            }
             if let Some(status) = &session.exited {
                 ui.painter().text(
                     area.left_bottom(),
                     egui::Align2::LEFT_BOTTOM,
-                    format!("[Shell exited: {status}]  Close tab with ⌘W"),
+                    format!(
+                        "[Shell exited: {status}]  {}",
+                        kiterm_keybindings::action_hint(
+                            &self.preferences.keybindings,
+                            &[Action::CloseTab],
+                            "Close tab"
+                        )
+                    ),
                     egui::FontId::monospace(12.0),
                     Color32::LIGHT_RED,
                 );
@@ -1364,6 +1459,9 @@ impl App {
         let events = std::mem::take(&mut self.terminal_events);
         let native_copy = events.iter().any(|e| matches!(e, Event::Copy));
         let native_paste = events.iter().any(|e| matches!(e, Event::Paste(_)));
+        let produced_text = events
+            .iter()
+            .any(|e| matches!(e, Event::Text(_) | Event::Ime(egui::ImeEvent::Commit(_))));
         let mut handled_key = false;
         let mut current_modifiers = ctx.input(|i| i.modifiers);
         for event in events {
@@ -1400,11 +1498,19 @@ impl App {
                                 return Ok(());
                             }
                             self.action(action, ctx);
-                        } else if let Some(session) = self
+                        } else if let Some((id, session)) = self
                             .active_terminal()
-                            .and_then(|id| self.sessions.get_mut(&id))
+                            .and_then(|id| self.sessions.get_mut(&id).map(|session| (id, session)))
                         {
-                            if session.exited.is_none() {
+                            let composing = self
+                                .ime_preedit
+                                .as_ref()
+                                .is_some_and(|(target, text)| *target == id && !text.is_empty());
+                            let altgr_text = modifiers.ctrl
+                                && modifiers.alt
+                                && produced_text
+                                && (key.name().chars().count() == 1 || key == egui::Key::Space);
+                            if session.exited.is_none() && !composing && !altgr_text {
                                 if let Some(bytes) = input::encode(key, modifiers, session.mode()?)
                                 {
                                     session.write(&bytes)?;
@@ -1420,8 +1526,40 @@ impl App {
                         current_modifiers = modifiers;
                         handled_key = false;
                     }
-                    Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
-                        if !handled_key && !current_modifiers.mac_cmd && !current_modifiers.ctrl {
+                    Event::Ime(egui::ImeEvent::Enabled) => {
+                        self.ime_preedit = self.active_terminal().map(|id| (id, String::new()));
+                    }
+                    Event::Ime(egui::ImeEvent::Preedit(text)) => {
+                        if let Some(id) = self.active_terminal() {
+                            self.ime_preedit
+                                .get_or_insert_with(|| (id, String::new()))
+                                .1 = text;
+                        }
+                    }
+                    Event::Ime(egui::ImeEvent::Disabled) => self.ime_preedit = None,
+                    Event::Ime(egui::ImeEvent::Commit(text)) => {
+                        let target = self.ime_preedit.take().map(|(id, _)| id);
+                        if !handled_key
+                            && target.is_none_or(|id| Some(id) == self.active_terminal())
+                        {
+                            if let Some(session) = self
+                                .active_terminal()
+                                .and_then(|id| self.sessions.get_mut(&id))
+                            {
+                                if session.exited.is_none() {
+                                    session.write(text.as_bytes())?;
+                                }
+                            }
+                        }
+                    }
+                    Event::Text(text) => {
+                        if !handled_key
+                            && !current_modifiers.mac_cmd
+                            && (!current_modifiers.ctrl || current_modifiers.alt)
+                            && !self.ime_preedit.as_ref().is_some_and(|(target, text)| {
+                                Some(*target) == self.active_terminal() && !text.is_empty()
+                            })
+                        {
                             if let Some(session) = self
                                 .active_terminal()
                                 .and_then(|id| self.sessions.get_mut(&id))
@@ -1472,6 +1610,19 @@ impl App {
         }
     }
     fn draw(&mut self, ctx: &egui::Context) {
+        let active = self.active_terminal();
+        let blocked = self.blocked();
+        if blocked
+            || active.is_some_and(|id| self.searches.get(&id).is_some_and(|s| s.editing || s.focus))
+        {
+            self.ime_preedit = None;
+        }
+        for (id, search) in &mut self.searches {
+            if Some(*id) != active || blocked {
+                search.editing = false;
+                search.focus = false;
+            }
+        }
         if self.blocked()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
@@ -1536,6 +1687,7 @@ impl App {
                 self.ai_busy,
                 &mut self.ai_view,
                 &self.appearance,
+                &self.preferences.keybindings,
             );
             if response.close {
                 self.ai_panel_visible = false;
@@ -1552,6 +1704,7 @@ impl App {
                 self.git_busy,
                 &mut self.git_view,
                 &self.appearance,
+                &self.preferences.keybindings,
             );
             if response.close {
                 self.git_panel_visible = false;
@@ -1589,10 +1742,15 @@ impl App {
                     self.draw_panes(ui);
                 } else {
                     ui.centered_and_justified(|ui| {
-                        ui.label("Create a workspace with ⌘N");
+                        ui.label(kiterm_keybindings::action_hint(
+                            &self.preferences.keybindings,
+                            &[Action::NewWorkspace],
+                            "Create a workspace",
+                        ));
                     });
                 }
             });
+        self.dropped_files(ctx);
         self.input(ctx);
         self.dialog(ctx);
         self.settings_ui(ctx);
@@ -1607,6 +1765,22 @@ impl App {
     }
     fn capture_events(&mut self, events: &mut Vec<Event>) {
         self.terminal_events.clear();
+        let search_id = self
+            .active_terminal()
+            .filter(|id| self.searches.contains_key(id));
+        if let Some(id) = search_id {
+            if events.iter().any(|event| {
+                matches!(event,Event::PointerButton {pos,pressed:true,..}
+                if self.searches[&id].rect.is_some_and(|rect|!rect.contains(*pos)))
+            }) {
+                if let Some(search) = self.searches.get_mut(&id) {
+                    search.editing = false;
+                    search.focus = false;
+                }
+            }
+        }
+        let searching =
+            search_id.is_some_and(|id| self.searches[&id].editing || self.searches[&id].focus);
         let blocked = self.blocked();
         events.retain(|event| {
             let keyboard = matches!(
@@ -1639,7 +1813,14 @@ impl App {
             };
             let modal_escape=blocked && matches!(event,
                 Event::Key {key:egui::Key::Escape,modifiers,..} if *modifiers==egui::Modifiers::NONE);
-            let capture = keyboard && !modal_escape && (!blocked || global);
+            let action=match event {
+                Event::Key {key,modifiers,pressed:true,..}=>self.dispatcher.dispatch(*key,*modifiers),
+                _=>None,
+            };
+            let app_shortcut=action.is_some_and(|action|!matches!(action,Action::Copy|Action::Paste));
+            let search_escape=search_id.is_some() && matches!(event,Event::Key {key:egui::Key::Escape,..});
+            let capture = keyboard && !modal_escape && (!blocked || global)
+                && (!searching || app_shortcut) && !search_escape;
             if capture {
                 self.terminal_events.push(event.clone());
             }
@@ -1775,6 +1956,7 @@ impl App {
                 egui::UiBuilder::new().id_salt(id).max_rect(terminal_rect),
                 |ui| self.terminal(ui, id, terminal_rect),
             );
+            self.search_bar(ui, id, terminal_rect);
             if !self.blocked() {
                 let response =
                     ui.interact(rect, egui::Id::new(("pane-menu", id)), egui::Sense::hover());
@@ -1984,7 +2166,7 @@ impl App {
                 }
                 .with_title("Kiterm")
                 .with_transparent(true)
-                .with_inner_size([1180.0, 760.0])
+                .with_inner_size([1200.0, 760.0])
                 .with_min_inner_size([640.0, 360.0]),
                 |ctx, _| {
                     ctx.input_mut(|i| window.capture_events(&mut i.events));

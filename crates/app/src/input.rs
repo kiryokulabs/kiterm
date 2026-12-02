@@ -1,6 +1,67 @@
 use egui::{Key, Modifiers};
 use kiterm_terminal::Mode;
 
+/// POSIX shell arguments, not a command: no Enter, expansion or lossy path conversion.
+pub fn quote_paths(paths: &[std::path::PathBuf]) -> anyhow::Result<String> {
+    let mut result = String::new();
+    for path in paths {
+        let text = path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Cannot insert a non-UTF-8 file path"))?;
+        anyhow::ensure!(
+            !text.chars().any(char::is_control),
+            "Cannot insert a file path containing control characters"
+        );
+        result.push('\'');
+        result.push_str(&text.replace('\'', "'\\''"));
+        result.push_str("' ");
+    }
+    Ok(result)
+}
+
+impl super::App {
+    pub(super) fn dropped_files(&mut self, ctx: &egui::Context) {
+        let files = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+        if files.is_empty() || self.blocked() {
+            return;
+        }
+        let pos = ctx.input(|input| input.pointer.latest_pos());
+        let pane = if let Some(pos) = pos {
+            self.geometry().panes.iter().find_map(|(id, rect)| {
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.x, rect.y),
+                    egui::vec2(rect.width, rect.height),
+                )
+                .contains(pos)
+                .then_some(*id)
+            })
+        } else {
+            self.active_pane()
+        };
+        let Some(pane) = pane else { return };
+        let paths: Vec<_> = files.into_iter().filter_map(|file| file.path).collect();
+        if paths.is_empty() {
+            return;
+        }
+        let result = (|| -> anyhow::Result<()> {
+            let text = quote_paths(&paths)?;
+            self.focus_pane(pane);
+            if let Some(id) = self.active_terminal() {
+                if let Some(search) = self.searches.get_mut(&id) {
+                    search.editing = false;
+                    search.focus = false;
+                    ctx.memory_mut(|m| m.surrender_focus(egui::Id::new(("pane-search-input", id))));
+                }
+                if let Some(session) = self.sessions.get_mut(&id).filter(|s| s.exited.is_none()) {
+                    session.paste(&text)?;
+                }
+            }
+            Ok(())
+        })();
+        self.report(result);
+    }
+}
+
 pub fn encode(key: Key, m: Modifiers, mode: Mode) -> Option<Vec<u8>> {
     if m.mac_cmd {
         return None;
@@ -119,5 +180,46 @@ mod tests {
             Some(b"\x1b[A".to_vec())
         );
         assert_eq!(encode(Key::A, Modifiers::NONE, Mode::empty()), None);
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    #[test]
+    fn dropped_paths_roundtrip_through_a_posix_shell_without_expansion() {
+        let paths = [
+            "/tmp/a b",
+            "/tmp/quo'te",
+            "/tmp/$HOME;$(printf BAD)",
+            "/tmp/café",
+            "/tmp/back\\slash",
+            "/tmp/{a,b}[x]*?.txt",
+        ]
+        .map(std::path::PathBuf::from);
+        let quoted = quote_paths(&paths).unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("set -- {quoted}; printf '%s\\0' \"$@\""))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let expected = paths
+            .iter()
+            .map(|p| format!("{}\0", p.display()))
+            .collect::<String>();
+        assert_eq!(output.stdout, expected.as_bytes());
+        assert!(!quoted.contains('\n'));
+    }
+    #[test]
+    fn dropped_paths_reject_control_characters_and_non_utf8() {
+        for p in ["/tmp/a\nb", "/tmp/a\rb", "/tmp/\x1b[31m"] {
+            assert!(quote_paths(&[p.into()]).is_err());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            assert!(quote_paths(&[std::ffi::OsString::from_vec(vec![b'/', 0xff]).into()]).is_err());
+        }
     }
 }

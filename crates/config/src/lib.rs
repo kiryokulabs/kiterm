@@ -115,7 +115,9 @@ impl Config {
     /// Explicit TOML bindings still replace the entire list.
     pub fn upgrade_legacy_defaults(&mut self) {
         let defaults = kiterm_keybindings::defaults();
-        let mut before_git = defaults.clone();
+        let mut before_find = defaults.clone();
+        before_find.retain(|binding| binding.action != kiterm_keybindings::Action::Find);
+        let mut before_git = before_find.clone();
         before_git.retain(|binding| binding.action != kiterm_keybindings::Action::ToggleGitPanel);
         let mut before_ai = before_git.clone();
         before_ai.retain(|binding| binding.action != kiterm_keybindings::Action::ToggleAiUsage);
@@ -141,6 +143,7 @@ impl Config {
             || self.keybindings == previous_close_pane
             || self.keybindings == before_ai
             || self.keybindings == before_git
+            || self.keybindings == before_find
         {
             self.keybindings = defaults;
         }
@@ -341,6 +344,10 @@ mod migration_tests {
         c.upgrade_legacy_defaults();
         assert_eq!(c.keybindings, kiterm_keybindings::defaults());
         let mut previous = kiterm_keybindings::defaults();
+        previous.retain(|binding| binding.action != kiterm_keybindings::Action::Find);
+        c.keybindings = previous.clone();
+        c.upgrade_legacy_defaults();
+        assert_eq!(c.keybindings, kiterm_keybindings::defaults());
         previous.retain(|binding| binding.action != kiterm_keybindings::Action::ToggleGitPanel);
         c.keybindings = previous.clone();
         c.upgrade_legacy_defaults();

@@ -98,6 +98,19 @@ impl Pty {
     pub fn process_id(&self) -> Option<u32> {
         self.child.process_id()
     }
+    pub fn foreground_process_id(&self) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            let fd = self.master.as_raw_fd()?;
+            // SAFETY: reads the foreground process group of the live PTY.
+            let pid = unsafe { libc::tcgetpgrp(fd) };
+            u32::try_from(pid).ok().filter(|pid| *pid > 0)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
         self.master.resize(size(cols, rows))?;
         Ok(())
@@ -197,4 +210,10 @@ mod tests {
         assert!(b.poll_exit().unwrap().is_none());
         b.write(b"printf 'alive\\n'\r").unwrap();
     }
+}
+
+/// Inspect only the foreground SSH process, leaving the local shell cwd untouched.
+pub fn remote_destination(pty: &Pty) -> Option<String> {
+    pty.foreground_process_id()
+        .and_then(kiterm_platform::ssh::destination)
 }

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub enum Action {
     #[serde(alias = "openSettings")]
     OpenSettings,
+    #[serde(alias = "findInPane")]
+    Find,
     #[serde(alias = "toggleAiUsage")]
     ToggleAiUsage,
     #[serde(alias = "toggleGitPanel", alias = "toggleGit", alias = "toggle_git")]
@@ -78,6 +80,21 @@ pub struct Binding {
     pub shortcut: String,
     pub action: Action,
 }
+/// Describe only active bindings; an unbound action has no shortcut suffix.
+pub fn action_hint(bindings: &[Binding], actions: &[Action], label: &str) -> String {
+    let shortcuts = bindings
+        .iter()
+        .filter(|binding| actions.contains(&binding.action))
+        .map(|binding| binding.shortcut.as_str())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    if shortcuts.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label} · {shortcuts}")
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Shortcut {
     key: Key,
@@ -163,6 +180,35 @@ impl Dispatcher {
             .map(|s| s.action)
     }
 }
+/// Numeric workspace shortcuts enabled by exactly the modifiers currently held.
+/// Reuse the dispatcher so hints cannot disagree with custom bindings or tab shortcuts.
+pub fn held_workspace_hints(bindings: &[Binding], modifiers: Modifiers) -> Vec<(u8, String)> {
+    if !(modifiers.mac_cmd || modifiers.ctrl || modifiers.alt || modifiers.shift) {
+        return Vec::new();
+    }
+    let Ok(dispatcher) = Dispatcher::new(bindings) else {
+        return Vec::new();
+    };
+    [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ]
+    .into_iter()
+    .enumerate()
+    .filter_map(|(index, key)| match dispatcher.dispatch(key, modifiers) {
+        Some(Action::SelectWorkspace(number @ 1..=9)) => Some((number, (index + 1).to_string())),
+        _ => None,
+    })
+    .collect()
+}
+
 pub fn legacy_defaults() -> Vec<Binding> {
     use Action::*;
     let mut bindings: Vec<_> = [
@@ -208,6 +254,7 @@ pub fn defaults() -> Vec<Binding> {
     bindings.extend(
         [
             ("Cmd+,", OpenSettings),
+            ("Cmd+F", Find),
             ("Cmd+J", ToggleAiUsage),
             ("Cmd+G", ToggleGitPanel),
             ("Cmd+Shift+,", ReloadConfiguration),
@@ -459,5 +506,168 @@ mod ai_tests {
             ),
             Some(Action::ToggleGitPanel)
         );
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::*;
+    #[test]
+    fn hints_use_only_active_bindings_and_update_when_remapped_or_removed() {
+        let mut bindings = vec![
+            Binding {
+                shortcut: "Option+Cmd+b".into(),
+                action: Action::ToggleSidebar,
+            },
+            Binding {
+                shortcut: "Ctrl+Alt+B".into(),
+                action: Action::ToggleSidebar,
+            },
+            Binding {
+                shortcut: "Cmd+N".into(),
+                action: Action::NewWorkspace,
+            },
+        ];
+        let actions = [Action::ToggleSidebar];
+        assert_eq!(
+            action_hint(&bindings, &actions, "Toggle sidebar"),
+            "Toggle sidebar · Option+Cmd+b / Ctrl+Alt+B"
+        );
+        bindings[0].shortcut = "Ctrl+Cmd+B".into();
+        assert_eq!(
+            action_hint(&bindings, &actions, "Show sidebar"),
+            "Show sidebar · Ctrl+Cmd+B / Ctrl+Alt+B"
+        );
+        bindings.retain(|b| b.action != Action::ToggleSidebar);
+        assert_eq!(
+            action_hint(&bindings, &actions, "Toggle sidebar"),
+            "Toggle sidebar"
+        );
+        assert_eq!(
+            action_hint(&[], &actions, "Toggle sidebar"),
+            "Toggle sidebar"
+        );
+    }
+    #[test]
+    fn workspace_hints_can_show_both_position_and_last_workspace_bindings() {
+        let bindings = vec![
+            Binding {
+                shortcut: "Option+Cmd+2".into(),
+                action: Action::SelectWorkspace(2),
+            },
+            Binding {
+                shortcut: "Ctrl+9".into(),
+                action: Action::SelectWorkspace(9),
+            },
+            Binding {
+                shortcut: "Cmd+1".into(),
+                action: Action::SelectWorkspace(1),
+            },
+        ];
+        assert_eq!(
+            action_hint(
+                &bindings,
+                &[Action::SelectWorkspace(2), Action::SelectWorkspace(9)],
+                "2 terminals"
+            ),
+            "2 terminals · Option+Cmd+2 / Ctrl+9"
+        );
+        assert_eq!(action_hint(&bindings, &[], "2 terminals"), "2 terminals");
+    }
+}
+
+#[cfg(test)]
+mod workspace_hint_tests {
+    use super::*;
+    #[test]
+    fn held_modifiers_match_workspace_dispatch_not_tab_shortcuts() {
+        let cmd = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let expected = (1..=9).map(|n| (n, n.to_string())).collect::<Vec<_>>();
+        assert_eq!(held_workspace_hints(&defaults(), cmd), expected);
+        for modifiers in [
+            Modifiers::NONE,
+            Modifiers::ALT,
+            Modifiers::CTRL,
+            Modifiers { shift: true, ..cmd },
+        ] {
+            assert!(held_workspace_hints(&defaults(), modifiers).is_empty());
+        }
+    }
+    #[test]
+    fn custom_option_and_combined_bindings_show_only_their_real_numeric_keys() {
+        let bindings = vec![
+            Binding {
+                shortcut: "Option+7".into(),
+                action: Action::SelectWorkspace(1),
+            },
+            Binding {
+                shortcut: "Option+9".into(),
+                action: Action::SelectWorkspace(9),
+            },
+            Binding {
+                shortcut: "Option+2".into(),
+                action: Action::SelectTab(2),
+            },
+            Binding {
+                shortcut: "Option+Cmd+3".into(),
+                action: Action::SelectWorkspace(3),
+            },
+        ];
+        assert_eq!(
+            held_workspace_hints(&bindings, Modifiers::ALT),
+            vec![(1, "7".into()), (9, "9".into())]
+        );
+        assert_eq!(
+            held_workspace_hints(
+                &bindings,
+                Modifiers {
+                    alt: true,
+                    mac_cmd: true,
+                    command: true,
+                    ..Modifiers::NONE
+                }
+            ),
+            vec![(3, "3".into())]
+        );
+        assert!(held_workspace_hints(
+            &bindings,
+            Modifiers {
+                mac_cmd: true,
+                command: true,
+                ..Modifiers::NONE
+            }
+        )
+        .is_empty());
+        assert!(held_workspace_hints(&[], Modifiers::ALT).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+    #[test]
+    fn find_is_configurable_and_does_not_consume_shell_control_f() {
+        let cmd = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let dispatcher = Dispatcher::new(&defaults()).unwrap();
+        assert_eq!(dispatcher.dispatch(Key::F, cmd), Some(Action::Find));
+        assert_eq!(dispatcher.dispatch(Key::F, Modifiers::CTRL), None);
+        let dispatcher = Dispatcher::new(&[Binding {
+            shortcut: "Option+F".into(),
+            action: Action::Find,
+        }])
+        .unwrap();
+        assert_eq!(
+            dispatcher.dispatch(Key::F, Modifiers::ALT),
+            Some(Action::Find)
+        );
+        assert_eq!(dispatcher.dispatch(Key::F, cmd), None);
     }
 }

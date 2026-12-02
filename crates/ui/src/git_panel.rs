@@ -36,6 +36,7 @@ pub fn git_panel(
     busy: bool,
     view: &mut GitPanelView,
     colors: &ThemeColors,
+    bindings: &[kiterm_keybindings::Binding],
 ) -> GitPanelResponse {
     // Historical years always use their calendar year, never a rolling preset.
     if view.year != Local::now().year() {
@@ -105,7 +106,7 @@ pub fn git_panel(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     response.close = ui
                         .small_button("Close")
-                        .on_hover_text("Toggle Git panel · ⌘G")
+                        .on_hover_text(kiterm_keybindings::action_hint(bindings, &[kiterm_keybindings::Action::ToggleGitPanel], "Toggle Git panel"))
                         .clicked();
                     response.refresh = ui
                         .add_enabled(!busy, egui::Button::new("Refresh").small())
@@ -735,7 +736,15 @@ mod tests {
             },
             |ctx| {
                 crate::status_footer(ctx, &[], "clock", "clock", &colors);
-                git_panel(ctx, &path, &Snapshot::default(), false, &mut view, &colors);
+                git_panel(
+                    ctx,
+                    &path,
+                    &Snapshot::default(),
+                    false,
+                    &mut view,
+                    &colors,
+                    &[],
+                );
                 let id = egui::Id::new(("git-panel", ctx.viewport_id()));
                 let rect = egui::containers::panel::PanelState::load(ctx, id)
                     .unwrap()
@@ -792,7 +801,7 @@ mod tests {
                             ctx.data_mut(|d| d.insert_persisted(id, state));
                         }
                         crate::status_footer(ctx, &[], "clock", "clock", &colors);
-                        git_panel(ctx, &path, &snapshot, false, &mut view, &colors);
+                        git_panel(ctx, &path, &snapshot, false, &mut view, &colors, &[]);
                     },
                 );
             }
@@ -836,6 +845,7 @@ mod tests {
                     false,
                     view,
                     &ThemeColors::default(),
+                    &[],
                 );
             },
         );

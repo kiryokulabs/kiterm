@@ -107,6 +107,7 @@ pub struct Session {
     pub title: String,
     pub exited: Option<String>,
     size: (u16, u16),
+    search_match: Option<alacritty_terminal::term::search::Match>,
     palette: Palette,
 }
 impl Session {
@@ -140,6 +141,7 @@ impl Session {
             title: String::new(),
             exited: None,
             size: (80, 24),
+            search_match: None,
             palette: Palette::default(),
         })
     }
@@ -201,6 +203,95 @@ impl Session {
     pub fn process_id(&self) -> Option<u32> {
         self.pty.process_id()
     }
+    pub fn remote_destination(&self) -> Option<String> {
+        kiterm_pty::remote_destination(&self.pty)
+    }
+    /// Literal, case-insensitive search through the active grid and scrollback.
+    pub fn find(&mut self, query: &str, backwards: bool, restart: bool) -> Result<bool> {
+        use alacritty_terminal::{
+            index::{Direction, Side},
+            term::search::RegexSearch,
+        };
+        if query.is_empty() {
+            self.clear_search()?;
+            return Ok(false);
+        }
+        let mut escaped = String::new();
+        for c in query.chars() {
+            if ".+*?()[]{}^$|\\".contains(c) {
+                escaped.push('\\');
+            }
+            escaped.push(c);
+        }
+        let mut regex = RegexSearch::new(&format!("(?i:{escaped})")).map_err(|e| anyhow!("{e}"))?;
+        let found = {
+            let mut e = self.lock()?;
+            let grid = e.term.grid();
+            let top = grid.topmost_line();
+            let bottom = grid.bottommost_line();
+            let cols = grid.columns();
+            let direction = if backwards {
+                Direction::Left
+            } else {
+                Direction::Right
+            };
+            let mut origin = if !restart {
+                self.search_match
+                    .as_ref()
+                    // Alacritty moves the selection as new output scrolls the grid.
+                    .and_then(|_| e.term.selection.as_ref()?.to_range(&e.term))
+                    .map(|m| if backwards { m.start } else { m.end })
+            } else {
+                None
+            }
+            .unwrap_or_else(|| Point::new(Line(-(grid.display_offset() as i32)), Column(0)));
+            if !restart && self.search_match.is_some() {
+                if backwards {
+                    if origin.column.0 == 0 {
+                        origin.line -= 1;
+                        origin.column = Column(cols - 1);
+                    } else {
+                        origin.column.0 -= 1;
+                    }
+                    if origin.line < top {
+                        origin.line = bottom;
+                    }
+                } else {
+                    origin.column.0 += 1;
+                    if origin.column.0 >= cols {
+                        origin.column = Column(0);
+                        origin.line += 1;
+                    }
+                    if origin.line > bottom {
+                        origin.line = top;
+                    }
+                }
+            }
+            origin.line = origin.line.clamp(top, bottom);
+            origin.column.0 = origin.column.0.min(cols - 1);
+            let found = e
+                .term
+                .search_next(&mut regex, origin, direction, Side::Left, None);
+            e.term.selection = found.as_ref().map(|m| {
+                let mut selection = Selection::new(SelectionType::Simple, *m.start(), Side::Left);
+                selection.update(*m.end(), Side::Right);
+                selection
+            });
+            if let Some(range) = &found {
+                e.term.scroll_to_point(*range.start());
+            }
+            found
+        };
+        let success = found.is_some();
+        self.search_match = found;
+        Ok(success)
+    }
+    pub fn clear_search(&mut self) -> Result<()> {
+        if self.search_match.take().is_some() {
+            self.lock()?.term.selection = None;
+        }
+        Ok(())
+    }
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
         let cols = cols.max(2);
         let rows = rows.max(1);
@@ -256,11 +347,22 @@ impl Session {
         Ok(())
     }
     pub fn selection_start(&mut self, row: usize, col: usize) -> Result<()> {
+        self.select_at(row, col, SelectionType::Simple)
+    }
+    /// Use the emulator's semantic and logical-line boundaries, including soft wraps.
+    pub fn select_word(&mut self, row: usize, col: usize) -> Result<()> {
+        self.select_at(row, col, SelectionType::Semantic)
+    }
+    pub fn select_line(&mut self, row: usize, col: usize) -> Result<()> {
+        self.select_at(row, col, SelectionType::Lines)
+    }
+    fn select_at(&mut self, row: usize, col: usize, kind: SelectionType) -> Result<()> {
+        self.search_match = None;
         let mut e = self.lock()?;
         let offset = e.term.grid().display_offset();
         let point = Point::new(Line(row as i32 - offset as i32), Column(col));
         e.term.selection = Some(Selection::new(
-            SelectionType::Simple,
+            kind,
             point,
             alacritty_terminal::index::Side::Left,
         ));
@@ -276,6 +378,62 @@ impl Session {
             );
         }
         Ok(())
+    }
+    /// Only browser-safe web links; never execute arbitrary OSC 8 URI schemes.
+    pub fn link_at(&self, row: usize, col: usize) -> Result<Option<String>> {
+        use alacritty_terminal::{
+            index::Direction,
+            term::search::{RegexIter, RegexSearch},
+        };
+        let e = self.lock()?;
+        let grid = e.term.grid();
+        if row >= self.size.1 as usize || col >= grid.columns() {
+            return Ok(None);
+        }
+        let point = Point::new(Line(row as i32 - grid.display_offset() as i32), Column(col));
+        let web_link = |url: &str| {
+            let rest = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))?;
+            (!rest.is_empty()
+                && !rest.starts_with('/')
+                && !url.chars().any(|c| c.is_control() || c.is_whitespace()))
+            .then(|| url.to_owned())
+        };
+        if let Some(link) = grid[point].hyperlink() {
+            return Ok(web_link(link.uri()));
+        }
+        // Bound inspection even for pathological output without a logical newline.
+        let mut start = e.term.line_search_left(point);
+        let mut end = e.term.line_search_right(point);
+        start.line = start.line.max(point.line - 64);
+        end.line = end.line.min(point.line + 64);
+        let mut regex = RegexSearch::new(r#"https?://[^\s<>"'`]+"#).map_err(|e| anyhow!("{e}"))?;
+        for range in RegexIter::new(start, end, Direction::Right, &e.term, &mut regex) {
+            if !range.contains(&point) {
+                continue;
+            }
+            let mut url = e.term.bounds_to_string(*range.start(), *range.end());
+            loop {
+                let Some(last) = url.chars().last() else {
+                    break;
+                };
+                let unbalanced = match last {
+                    ')' => Some('('),
+                    ']' => Some('['),
+                    '}' => Some('{'),
+                    _ => None,
+                }
+                .is_some_and(|open| url.matches(last).count() > url.matches(open).count());
+                if ".,;:!?".contains(last) || unbalanced {
+                    url.pop();
+                } else {
+                    break;
+                }
+            }
+            return Ok(web_link(&url));
+        }
+        Ok(None)
     }
     pub fn selected_text(&self) -> Result<Option<String>> {
         Ok(self.lock()?.term.selection_to_string())
@@ -447,5 +605,121 @@ mod options_tests {
             e.term.grid().total_lines() <= 27,
             "Only 3 history lines beyond 24 screen rows"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod search_tests {
+    use super::*;
+    #[test]
+    fn finds_literal_unicode_scrollback_and_wraps_between_matches() {
+        let mut session = Session::spawn("/bin/sh", Path::new("/tmp"), Arc::new(|| {})).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        session.resize(40, 4).unwrap();
+        {
+            let mut e = session.lock().unwrap();
+            e.feed(b"\x1bc");
+            e.feed(
+                "first needle.[x] café\r\nsecond NEEDLE.[x] café\r\nthree\r\nfour\r\nfive\r\nsix"
+                    .as_bytes(),
+            );
+        }
+        assert!(session.find("needle.[x] café", false, true).unwrap());
+        assert!(session
+            .selected_text()
+            .unwrap()
+            .unwrap()
+            .to_lowercase()
+            .contains("needle.[x] café"));
+        let first = session.search_match.clone().unwrap();
+        assert!(session.find("needle.[x] café", false, false).unwrap());
+        assert_ne!(session.search_match.as_ref().unwrap(), &first);
+        assert!(session.find("needle.[x] café", false, false).unwrap());
+        assert_eq!(session.search_match.as_ref().unwrap(), &first);
+        assert!(session.find("needle.[x] café", true, false).unwrap());
+        assert_ne!(session.search_match.as_ref().unwrap(), &first);
+        // Incoming output rotates the selected match; navigation must follow it.
+        session.lock().unwrap().feed(b"\\r\\nseven");
+        assert!(session.find("needle.[x] café", false, false).unwrap());
+        assert_eq!(
+            session.selected_text().unwrap().as_deref(),
+            Some("needle.[x] café")
+        );
+        assert!(!session.find("not in the buffer", false, true).unwrap());
+        assert!(session.selected_text().unwrap().is_none());
+        session.clear_search().unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod interaction_tests {
+    use super::*;
+    fn session(output: &str, cols: u16) -> Session {
+        let mut session = Session::spawn("/bin/sh", Path::new("/tmp"), Arc::new(|| {})).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        session.resize(cols, 6).unwrap();
+        {
+            let mut e = session.lock().unwrap();
+            e.feed(b"\x1bc");
+            e.feed(output.as_bytes());
+        }
+        session
+    }
+    #[test]
+    fn word_and_line_selection_use_emulator_boundaries_and_scrollback() {
+        let mut s = session("first café second\r\nlong wrapped logical line here", 20);
+        s.select_word(0, 7).unwrap();
+        assert_eq!(s.selected_text().unwrap().as_deref(), Some("café"));
+        s.select_line(2, 2).unwrap();
+        assert_eq!(
+            s.selected_text().unwrap().unwrap().trim_end(),
+            "long wrapped logical line here"
+        );
+        {
+            let mut e = s.lock().unwrap();
+            e.feed(b"\r\nthree\r\nfour\r\nfive\r\nsix");
+        }
+        s.scroll(100).unwrap();
+        s.select_word(0, 7).unwrap();
+        assert_eq!(s.selected_text().unwrap().as_deref(), Some("café"));
+    }
+    #[test]
+    fn web_links_support_soft_wraps_and_osc8_but_not_executable_schemes() {
+        let s = session("see (https://example.com/a_(b)).\r\n\x1b]8;;https://example.org/help\x07docs\x1b]8;;\x07\r\n\x1b]8;;file:///tmp/no\x07file\x1b]8;;\x07", 20);
+        assert_eq!(
+            s.link_at(1, 2).unwrap().as_deref(),
+            Some("https://example.com/a_(b)")
+        );
+        assert_eq!(
+            s.link_at(2, 1).unwrap().as_deref(),
+            Some("https://example.org/help")
+        );
+        assert!(s.link_at(3, 1).unwrap().is_none());
+        assert!(s.link_at(0, 0).unwrap().is_none());
+        assert!(s.link_at(999, 999).unwrap().is_none());
+    }
+    #[test]
+    fn decomposed_accents_stay_in_the_base_cell_and_copy_without_normalizing() {
+        let mut s = session("e\u{301} a\u{308} n\u{303} áéíóú ñ ç", 40);
+        let snap = s.snapshot().unwrap();
+        assert_eq!(
+            snap.cells
+                .iter()
+                .find(|c| c.row == 0 && c.col == 0)
+                .unwrap()
+                .text,
+            "e\u{301}"
+        );
+        assert_eq!(
+            snap.cells
+                .iter()
+                .find(|c| c.row == 0 && c.col == 2)
+                .unwrap()
+                .text,
+            "a\u{308}"
+        );
+        s.select_word(0, 0).unwrap();
+        assert_eq!(s.selected_text().unwrap().as_deref(), Some("e\u{301}"));
+        assert_eq!(snap.cursor, Some((0, 15)));
     }
 }
