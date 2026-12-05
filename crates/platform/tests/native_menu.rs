@@ -5,7 +5,7 @@ fn main() {
         return;
     }
     use kiterm_platform::{SettingsMenu, SettingsMenuAction};
-    use objc2::{AnyThread, MainThreadMarker};
+    use objc2::{sel, AnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
     use objc2_foundation::NSString;
     use std::{cell::Cell, rc::Rc};
@@ -32,6 +32,10 @@ fn main() {
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     let quit = NSMenuItem::new(mtm);
     quit.setTitle(&NSString::from_str("Quit Kiterm"));
+    unsafe {
+        quit.setAction(Some(sel!(terminate:)));
+    }
+    quit.setKeyEquivalent(&NSString::from_str("q"));
     menu.addItem(&quit);
     parent.setSubmenu(Some(&menu));
     bar.addItem(&parent);
@@ -69,11 +73,19 @@ fn main() {
         installed.take_actions(),
         vec![SettingsMenuAction::ReloadConfiguration]
     );
-    assert_eq!(wakes.get(), 2, "Both actions must wake an idle event loop");
+    assert!(
+        quit.keyEquivalent().is_empty(),
+        "Native Cmd+Q must not bypass configurable dispatch"
+    );
+    menu.performActionForItemAtIndex(5);
+    assert_eq!(installed.take_actions(), vec![SettingsMenuAction::Quit]);
+    assert_eq!(wakes.get(), 3, "All actions must wake an idle event loop");
     drop(installed);
     assert_eq!(menu.numberOfItems(), 3);
     assert_eq!(menu.itemAtIndex(0).unwrap(), about);
     assert_eq!(menu.itemAtIndex(2).unwrap(), quit);
+    assert_eq!(quit.action(), Some(sel!(terminate:)));
+    assert_eq!(quit.keyEquivalent().to_string(), "q");
     println!("Native AppKit menu installation, actions, wakeup and cleanup passed.");
 }
 

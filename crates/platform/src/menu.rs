@@ -3,6 +3,7 @@
 pub enum SettingsMenuAction {
     OpenSettings,
     ReloadConfiguration,
+    Quit,
 }
 
 #[cfg(target_os = "macos")]
@@ -10,7 +11,10 @@ mod macos {
     use super::SettingsMenuAction;
     use anyhow::{Context, Result};
     use objc2::{
-        define_class, msg_send, rc::Retained, sel, DefinedClass, MainThreadMarker, MainThreadOnly,
+        define_class, msg_send,
+        rc::Retained,
+        runtime::{AnyObject, Sel},
+        sel, DefinedClass, MainThreadMarker, MainThreadOnly,
     };
     use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
     use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
@@ -37,6 +41,10 @@ mod macos {
             fn open_settings(&self, _sender: &NSMenuItem) {
                 self.send(SettingsMenuAction::OpenSettings);
             }
+            #[unsafe(method(kitermQuit:))]
+            fn quit(&self, _sender: &NSMenuItem) {
+                self.send(SettingsMenuAction::Quit);
+            }
             #[unsafe(method(kitermReloadConfiguration:))]
             fn reload_configuration(&self, _sender: &NSMenuItem) {
                 self.send(SettingsMenuAction::ReloadConfiguration);
@@ -58,6 +66,10 @@ mod macos {
         menu: Retained<NSMenu>,
         items: Vec<Retained<NSMenuItem>>,
         events: Receiver<SettingsMenuAction>,
+        quit: Retained<NSMenuItem>,
+        quit_target: Option<Retained<AnyObject>>,
+        quit_action: Option<Sel>,
+        quit_key: Retained<NSString>,
     }
     impl SettingsMenu {
         pub fn install(wake: impl Fn() + 'static) -> Result<Option<Self>> {
@@ -75,6 +87,22 @@ mod macos {
             });
             // SAFETY: NSObject.init initializes our NSObject subclass with its ivars set.
             let target: Retained<Target> = unsafe { msg_send![super(target), init] };
+            // winit's default Quit item calls NSApplication.terminate directly,
+            // bypassing the application dispatcher and its confirmation modal.
+            let quit = (0..menu.numberOfItems())
+                .filter_map(|index| menu.itemAtIndex(index))
+                .find(|item| item.action() == Some(sel!(terminate:)))
+                .context("The native Quit menu item is unavailable")?;
+            let quit_target = quit.target();
+            let quit_action = quit.action();
+            let quit_key = quit.keyEquivalent();
+            // SAFETY: selector is implemented above and target remains retained.
+            unsafe {
+                quit.setAction(Some(sel!(kitermQuit:)));
+                quit.setTarget(Some(&target));
+            }
+            // Configurable keyboard bindings stay exclusively in the dispatcher.
+            quit.setKeyEquivalent(&NSString::from_str(""));
             let mut items = Vec::new();
             let base = menu.numberOfItems().min(2);
             for (index, (title, selector)) in [
@@ -109,6 +137,10 @@ mod macos {
                 menu,
                 items,
                 events,
+                quit,
+                quit_target,
+                quit_action,
+                quit_key,
             }))
         }
         pub fn take_actions(&self) -> Vec<SettingsMenuAction> {
@@ -117,6 +149,12 @@ mod macos {
     }
     impl Drop for SettingsMenu {
         fn drop(&mut self) {
+            // SAFETY: restore the original selector and its original target together.
+            unsafe {
+                self.quit.setAction(self.quit_action);
+                self.quit.setTarget(self.quit_target.as_deref());
+            }
+            self.quit.setKeyEquivalent(&self.quit_key);
             for item in &self.items {
                 self.menu.removeItem(item);
             }
