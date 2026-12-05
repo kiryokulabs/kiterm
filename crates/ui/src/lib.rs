@@ -70,6 +70,8 @@ pub fn chrome(
                         for (action, tooltip) in [
                             (Action::ToggleSidebar, "Toggle sidebar"),
                             (Action::NewWorkspace, "New workspace"),
+                            (Action::ToggleAiUsage, "AI usage"),
+                            (Action::ToggleGitPanel, "Git activity"),
                         ] {
                             if sidebar_control(ui, action, tooltip, config, colors) {
                                 commands.push(Command::Action(action));
@@ -398,21 +400,30 @@ fn sidebar_control(
         colors.muted
     });
     let stroke = egui::Stroke::new(1.0, tint);
-    let icon = egui::Rect::from_center_size(area.center(), egui::vec2(12.0, 10.0));
-    painter.rect_stroke(icon, 1.0, stroke, egui::StrokeKind::Inside);
-    let point = |x, y| icon.min + egui::vec2(icon.width() * x, icon.height() * y);
-    if action == Action::ToggleSidebar {
-        painter.line_segment([point(0.3, 0.0), point(0.3, 1.0)], stroke);
-        painter.add(egui::Shape::line(
-            vec![point(0.75, 0.3), point(0.55, 0.5), point(0.75, 0.7)],
-            stroke,
-        ));
+    if matches!(action, Action::ToggleAiUsage | Action::ToggleGitPanel) {
+        let icon = egui::Rect::from_center_size(area.center(), egui::vec2(14.0, 14.0));
+        if action == Action::ToggleAiUsage {
+            ai_usage::draw_ai_icon(painter, icon, tint, 1.0);
+        } else {
+            git_panel::draw_git_icon(painter, icon, tint, 1.0);
+        }
     } else {
-        painter.add(egui::Shape::line(
-            vec![point(0.2, 0.3), point(0.4, 0.5), point(0.2, 0.7)],
-            stroke,
-        ));
-        painter.line_segment([point(0.55, 0.7), point(0.8, 0.7)], stroke);
+        let icon = egui::Rect::from_center_size(area.center(), egui::vec2(12.0, 10.0));
+        painter.rect_stroke(icon, 1.0, stroke, egui::StrokeKind::Inside);
+        let point = |x, y| icon.min + egui::vec2(icon.width() * x, icon.height() * y);
+        if action == Action::ToggleSidebar {
+            painter.line_segment([point(0.3, 0.0), point(0.3, 1.0)], stroke);
+            painter.add(egui::Shape::line(
+                vec![point(0.75, 0.3), point(0.55, 0.5), point(0.75, 0.7)],
+                stroke,
+            ));
+        } else {
+            painter.add(egui::Shape::line(
+                vec![point(0.2, 0.3), point(0.4, 0.5), point(0.2, 0.7)],
+                stroke,
+            ));
+            painter.line_segment([point(0.55, 0.7), point(0.8, 0.7)], stroke);
+        }
     }
     response
         .on_hover_text(kiterm_keybindings::action_hint(

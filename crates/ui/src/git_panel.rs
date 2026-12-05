@@ -58,7 +58,8 @@ pub fn git_panel(
         .show(ctx, |ui| {
             ui.style_mut().override_font_id = Some(FontId::proportional(11.5));
             ui.horizontal(|ui| {
-                draw_git_icon(ui, super::color(colors.accent));
+                let (icon, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                draw_git_icon(ui.painter(), icon, super::color(colors.accent), 1.2);
                 ui.label(RichText::new("Git activity").strong().size(13.0));
                 if snapshot.is_repo() {
                     ui.label(
@@ -399,18 +400,16 @@ pub fn git_panel(
     response
 }
 
-fn draw_git_icon(ui: &mut egui::Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+pub(super) fn draw_git_icon(painter: &egui::Painter, rect: Rect, color: Color32, width: f32) {
     let p = |x: f32, y: f32| rect.min + Vec2::new(x, y);
-    let stroke = Stroke::new(1.2, color);
-    ui.painter()
-        .line_segment([p(4.0, 4.6), p(4.0, 9.4)], stroke);
-    ui.painter().add(egui::Shape::line(
+    let stroke = Stroke::new(width, color);
+    painter.line_segment([p(4.0, 4.6), p(4.0, 9.4)], stroke);
+    painter.add(egui::Shape::line(
         vec![p(4.0, 8.8), p(10.0, 6.4), p(10.0, 5.2)],
         stroke,
     ));
     for center in [p(4.0, 3.0), p(4.0, 11.0), p(10.0, 3.6)] {
-        ui.painter().circle_stroke(center, 1.6, stroke);
+        painter.circle_stroke(center, 1.6, stroke);
     }
 }
 
