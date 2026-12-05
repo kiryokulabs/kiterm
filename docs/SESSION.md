@@ -2675,3 +2675,332 @@ for POSIX-compatible shells; complex-script shaping/emoji are out of scope.
 - target/Kiterm.app — rebuilt local artifact, ignored by Git.
 
 Engram tools unavailable; discoveries and final session summary recorded here.
+
+## Performance work — first stage
+Starting from clean commits 93ec45a/143702c/179aad9. Preserve behavior first:
+no history truncation, process suspension, shortcut/config changes or new crates.
+Engram tools unavailable. Added one immutable shared visible-grid snapshot per
+emulator, invalidated on parser output, selection/search/scroll/resize and options.
+Cursor focus/blink is paint-only so it does not clone cached cells. Reapplying
+unchanged configuration does not invalidate. Hidden-cache release and wake gating
+are the next stage; regression and final workspace checks remain mandatory.
+
+### Performance design decisions
+- Snapshot caching shares immutable visible cells; cursor blink/focus stays a
+  renderer flag, never a clone/mutation of the cached vector. Unchanged settings
+  and same-size resize are no-ops. Initial 1000-reuse/invalidation test passes.
+- PTY output consumers indicate whether a wake is needed. Hidden terminal bytes
+  are always parsed, but ordinary output does not request GUI frames. Protocol
+  replies/title notifications remain wake-enabled and EOF always wakes.
+- Visual wakeups are coalesced until the next session poll. Unhandled emulator
+  notifications (already ignored, including OSC52) no longer occupy a queue.
+- Hidden terminals discard only their derived visible-grid cache, not history or
+  running processes. Active workspace tabs/zoom/minimization drive visibility.
+
+### Performance second-stage findings
+- Ordinary local macOS processes now skip argv inspection using proc_pidpath;
+  SSH and denied inspection retain the previous behavior/cadence. No stale PID
+  or TTL identity cache was introduced.
+- Metrics publish one immutable shared history per sample; frames/windows share
+  it rather than cloning all 60 samples. Tests assert 1000 reads share storage.
+- AI provider cards reuse the all-provider total rather than rescanning for each
+  card. Full AI aggregation caching is deliberately deferred.
+- Snapshot microbenchmark (debug, isolated real quiet PTY): 500 requests at
+  120x40 cells, cached 18 us vs forced rebuild 368.8845 ms. This measures only
+  snapshot construction, not global CPU/RSS/FPS. No overall percentage claimed.
+- Regression fixtures were made deterministic with a shell readiness handshake
+  and quiet process: fixed sleeps allowed late shell prompts to corrupt test
+  output under parallel runs. Production shell startup was not altered.
+
+## Goal
+Implement conservative CPU/allocation optimizations while preserving the working
+terminal. Baseline is committed state 179aad9; no commits made by this session.
+
+## Instructions
+Reliability first. No process suspension/history truncation, changed shortcuts,
+new dependencies or settings/HOME edits. Do not equate microbenchmarks to idle
+CPU/RSS improvement guarantees. Work incrementally with regression checks.
+
+## Discoveries
+- A single immutable grid snapshot can serve repeated frames; invalidation must
+  include parser output, selection/search/scroll, resize, focus and configuration.
+  Cursor blink belongs in rendering, not mutation/cloning of cached cell vectors.
+- Visibility must not suppress terminal protocol replies or EOF. Repaint requests
+  are coalesced, and wake callbacks happen outside the emulator mutex to avoid
+  lock-order issues with the UI context.
+- Hidden derived caches can be discarded without touching emulator/history state.
+- Footer history previously cloned 60 samples per frame/window; sharing one
+  published immutable vector per sample removes those repeated deep copies.
+- Local macOS shells need no full 128 KiB argv lookup for SSH identity. Executable
+  path prefilter preserves SSH lookup/cadence and denied-inspection fallback.
+- Shell startup/SIGWINCH output made old fixed-sleep emulator tests flaky. Quiet
+  real-process handshakes make fixture contents deterministic, production intact.
+
+## Accomplished
+- Shared, fully invalidated visible-grid snapshots; unchanged configuration/no-op
+  resizes retain cache. Renderer gets an independent cursor-visible flag.
+- Active tabs/panes/workspace/zoom/minimization drive visibility; inactive cache
+  release, hidden ordinary output parsing without visual wakes, coalesced bursts.
+- Protocol/title events still notify; hidden EOF always wakes. Already-unhandled
+  emulator notifications no longer enter the message queue.
+- Metrics shared across frames/windows; redundant per-provider all-total AI scans
+  removed. macOS SSH fast path avoids argv allocation for ordinary local jobs.
+- Tests assert 1000 shared snapshot reads, all invalidations, 100 identical App
+  frames, weak-reference cache release, tab/workspace/zoom/minimize restoration,
+  hidden history preservation, protocol replies, 64 KiB burst coalescing and EOF.
+- Format/check, workspace tests: 183 passed, 0 failed, 9 opt-in ignored; strict
+  all-target Clippy and release/.app build passed. git diff --check clean.
+- Separately ran/passed real shell commands/resize/session independence and Vim
+  input/resize/alternate-screen restoration PTY tests, plus the opt-in benchmark.
+- Snapshot microbenchmark (debug only): 500 requests at 120x40 cells, cached 18 us
+  vs forced rebuild 368.8845 ms. Not an overall CPU/RSS/FPS claim.
+- Isolated native release process launched and stayed running until stopped with
+  Ctrl+C. Existing macOS LaunchServices/XPC warnings; no manual visual acceptance.
+
+## Next Steps
+Restart target/Kiterm.app and validate native daily use. Real idle CPU/RSS and
+many-terminal profiling, Linux runtime validation and visual acceptance remain.
+Periodic live footer/metadata work still exists. No global memory cap/compression,
+full AI aggregation cache, reduced metadata cadence or async persistence added.
+History remains unchanged; optional further optimizations should be separate.
+
+## Relevant Files
+- crates/terminal/src/lib.rs — snapshot cache/invalidation, visibility/coalescing.
+- crates/pty/src/lib.rs — conditional output wakes, unconditional EOF notification.
+- crates/app/src/main.rs — visibility tracking/minimized rendering/shared metrics.
+- crates/renderer/src/lib.rs, app/src/settings.rs — paint-only cursor visibility.
+- crates/platform/src/metrics/mod.rs — shared immutable sample publication.
+- crates/platform/src/ssh.rs — native executable fast path for non-SSH processes.
+- crates/ui/src/ai_usage.rs — reuse all-provider total across cards.
+- crates/app/src/tests.rs — no-change frames and visibility/cache regression.
+- docs/PERFORMANCE.md — scope, reproducible benchmark and deliberate limits.
+- target/Kiterm.app — rebuilt local bundle (ignored artifact).
+
+Engram tools unavailable; mandatory discoveries/session summary recorded here.
+
+## Scrollbar implementation — in progress
+Engram tools unavailable. Added a 3px themed, pane-local overlay that fades after
+1s hold + 0.3s fade, with drag/track-click navigation to real emulator offsets.
+Config scrollbar_visible defaults true and is editable in Settings/Interface;
+TOML/JSON keep the flag. Snapshot carries small read-only scroll metadata; no
+history copy, PTY width change, process restart or permanent animation added.
+Targeted geometry/fade, actual UI drag/wheel/settings-save/persistence, no-resize,
+alternate-screen/history and legacy-config tests pass. Prior uncommitted CPU/
+memory optimizations are preserved. Full workspace/build validation pending.
+
+## Goal
+Add a minimal, transient terminal scrollbar and a Settings visibility toggle.
+
+## Instructions
+Thin/subtle pane-local scrollbar, visible while scrolling, user can turn it off.
+Preserve the uncommitted CPU/memory optimizations and existing terminal features.
+No HOME config edits, dependencies or persistence schema changes.
+
+## Discoveries
+- Existing emulator history/offset can drive an overlay without reserving columns
+  or changing PTY dimensions. Small scroll metadata is part of the shared snapshot.
+- Interaction and drawing must be separated: paint after terminal backgrounds so
+  the overlay remains visible even with zero terminal padding; avoid selecting
+  text while dragging the scrollbar. Fade scheduling stops entirely once hidden.
+
+## Accomplished
+- 3px themed scrollbar at the right of each terminal, proportional/minimum thumb,
+  1s hold + 0.3s fade, hover/drag keeps it visible. No permanent track background.
+- Thumb dragging and track clicks move real scrollback; mouse wheel continues
+  working over the bar. No history/alternate-screen bars when unavailable.
+- Settings/Interface checkbox, default enabled: scrollbar_visible TOML/JSON flag.
+  Save applies immediately without restart; legacy config defaults correctly.
+- Added actual egui wheel/drag/expiry/settings-save/TOML/JSON persistence test with
+  a real PTY, geometry/fade tests, scroll-state/cache/clamping/alternate-screen
+  tests. Verified same grid dimensions/process ID and no accidental selection.
+- Format/check, 188 workspace tests pass, 0 failed, 9 opt-in ignored; strict
+  all-target Clippy and release/.app bundle build pass; diff check clean.
+
+## Next Steps
+Restart target/Kiterm.app and visually check mouse/trackpad appearance. Native
+visual/hardware acceptance and Linux runtime tests were not performed here.
+Prior performance changes remain uncommitted, preserved alongside this feature.
+
+## Relevant Files
+- crates/app/src/scrollbar.rs — transient geometry/interaction/painting and tests.
+- crates/app/src/main.rs — overlay integration, no grid resizing changes.
+- crates/app/src/settings.rs — Interface toggle and preview scroll metadata.
+- crates/config/src/lib.rs — enabled default/serde field/legacy roundtrip tests.
+- crates/terminal/src/lib.rs — read-only scroll metadata and clamped navigation.
+- crates/renderer/src/lib.rs — preview/test snapshot initializer metadata only.
+- crates/app/src/tests.rs — actual scrollbar UI/settings/persistence regression.
+- config.example.toml, docs/SETTINGS.md — flag and behavior documentation.
+- target/Kiterm.app — rebuilt local bundle (ignored artifact).
+
+Engram tools unavailable; mandatory session summary/discoveries recorded here.
+
+## Collapsed sidebar panel actions — in progress
+Engram tools unavailable. Added centered AI/Git controls below the toggle only in
+collapsed mode, keeping the 44px rail and expanded header unchanged. Reuses the
+existing panel glyphs with 1px monochrome muted/foreground strokes and existing
+sidebar hover/button sizing. Routes existing ToggleAiUsage/ToggleGitPanel actions;
+tooltips use the configured shortcuts. No new shortcuts, panel logic, color or
+workspace/session behavior added. Prior performance/scrollbar changes preserved.
+
+### Collapsed panel icon integration verified
+Glyph routines now paint into a provided rectangle/painter: panels keep their
+original 14px allocation/color/stroke; sidebar uses the same geometry with 1px
+monochrome strokes and existing button padding. No nested hover widget is needed.
+Headless actual mouse regression passes for both panels opening/closing via the
+existing actions, custom shortcut tooltips, 44px rail width, centered glyphs,
+monochrome strokes, unchanged expanded header and preserved active PTY/tab.
+Tooltip tests disable the pointer-still timing requirement only in the test;
+production tooltip timing/placement was not changed.
+
+## Goal
+Add minimal AI usage/Git panel controls to the collapsed sidebar header.
+## Instructions
+Collapsed mode only; monochrome, existing sidebar button style, reuse panel
+icons/actions, preserve all prior uncommitted performance/scrollbar changes.
+## Discoveries
+Existing glyphs can be painted into a supplied rectangle without a nested UI
+allocation. Keep panel allocation/color/stroke unchanged and pass 1px monochrome
+stroke only for sidebar icons; all tooltips use current configured keybindings.
+## Accomplished
+- Added vertically centered AI/Git controls below the toggle in the 44px rail.
+- Existing ToggleAiUsage/ToggleGitPanel actions open/close the same global panels.
+- Expanded header, workspace behavior, keybindings and panel styles unchanged.
+- Added real egui mouse/action/tooltip/glyph geometry/color/session regression.
+- Format/check, 189 tests passed, 0 failed, 9 opt-in ignored, strict workspace
+  all-target Clippy and release/.app rebuild passed; diff check clean.
+## Next Steps
+Restart target/Kiterm.app for native visual acceptance (not performed here).
+## Relevant Files
+- crates/ui/src/lib.rs — collapsed controls and existing button renderer.
+- crates/ui/src/ai_usage.rs — shared AI glyph, unchanged panel appearance.
+- crates/ui/src/git_panel.rs — shared Git glyph, unchanged panel appearance.
+- crates/app/src/tests.rs — mouse/tooltip/monochrome/preserved-session regression.
+- target/Kiterm.app — rebuilt local bundle (ignored artifact).
+Engram tools unavailable; mandatory session summary recorded here.
+
+## Sidebar correction and version 1.1.0 — in progress
+User clarified AI/Git controls must be visible only with the sidebar expanded.
+Moved them after Toggle sidebar/New workspace in the existing horizontal header;
+collapsed rail is restored to its previous toggle/workspace icons. Updated mouse/
+monochrome/tooltips/visibility regression accordingly; existing controls unchanged.
+Git glyph alignment uses its bounding-box center rather than the asymmetric
+node centroid in the test.
+
+Version was hardcoded independently in workspace Cargo.toml, runtime bundle
+metadata and the macOS packaging script. Workspace now declares 1.1.0;
+CARGO_PKG_VERSION feeds runtime metadata, and cargo pkgid feeds the bundle script.
+Both CFBundleShortVersionString and CFBundleVersion derive from Cargo. Cargo.lock
+updates only local workspace package versions, not third-party dependency versions.
+Persistence schema stays version 2. Engram tools unavailable; recording decision
+here. Full tests/build and final bundle metadata verification pending.
+
+## Goal
+Set Kiterm to 1.1.0 with one version source and finish expanded-only panel icons.
+## Instructions
+AI/Git icons only in the OPEN sidebar, next to collapse/new workspace. Preserve
+all previous uncommitted changes. Application release version must be 1.1.0.
+## Discoveries
+The release version was independently hardcoded in Cargo, the shell bundle script
+and runtime-generated Info.plist. Cargo pkgid and CARGO_PKG_VERSION let both bundle
+paths use the workspace version without Python/jq/build dependencies.
+## Accomplished
+- Workspace/Cargo.lock local package versions are 1.1.0, third-party deps unchanged.
+- Both macOS version keys derive from Cargo in script and runtime bundle metadata.
+- AI/Git controls now appear only in the expanded horizontal header, after the
+  existing collapse/new controls; collapsed rail restored. Monochrome styles and
+  custom-keybinding hints retained. Updated actual mouse/geometry test passes.
+- Format/check, 189 tests passed, 0 failed, 9 opt-in ignored; strict all-target
+  Clippy, release build and .app rebuild pass; diff check clean.
+- Verified final Info.plist short/build version both 1.1.0 via PlistBuddy and
+  cargo pkgid reports kiterm-app@1.1.0. Persistence schema remains version 2.
+## Next Steps
+Restart target/Kiterm.app to use 1.1.0 and see AI/Git in the OPEN sidebar header.
+Native visual validation not performed. No commits or HOME config changes made.
+## Relevant Files
+- Cargo.toml, Cargo.lock — canonical 1.1.0 workspace package version.
+- scripts/bundle-macos.sh — bundle version from cargo pkgid.
+- crates/app/src/main.rs — runtime Info.plist version from CARGO_PKG_VERSION.
+- crates/ui/src/lib.rs — expanded-only AI/Git header controls.
+- crates/app/src/tests.rs — corrected open/closed/action/tooltip assertions.
+- target/Kiterm.app/Contents/Info.plist — rebuilt metadata, both versions verified.
+Engram tools unavailable; mandatory session summary/discoveries recorded here.
+
+## Recovery summary — quit confirmation (in progress)
+Goal: confirm Cmd+Q/application-menu Quit, configurable in Behavior settings.
+Added default-on confirm_quit, per-window pending modal with Cancel/Esc, guarded
+central Quit action, and rerouted native terminate: menu item through dispatcher.
+Native Quit key equivalent cleared so configurable shortcuts remain authoritative.
+No processes are stopped on request/cancel; existing confirmed shutdown owns cleanup.
+Tests/docs/build pending. Preserve all earlier uncommitted changes. Engram session
+summary/context tools unavailable in this environment; recording recovery here.
+
+## Decision — protect application Quit (default-on)
+What: Added confirm_quit=true, compact Cancel/Quit modal and Behavior checkbox.
+Why: Accidental Cmd+Q must not terminate all running terminal sessions.
+Where: crates/config/src/lib.rs, crates/app/src/{main,settings,tests}.rs,
+crates/platform/src/menu.rs, crates/platform/tests/native_menu.rs,
+config.example.toml, docs/SETTINGS.md.
+Learned: winit's native Quit menu directly invokes terminate: and can bypass
+keyboard dispatch. Rerouted that menu item to the existing action channel and
+cleared its key equivalent, keeping custom keybindings authoritative. Cancel/Esc
+and repeated Quit preserve sessions and settings drafts; confirmed quit reuses
+existing all-window persistence/PTY cleanup. Coalesced terminal input following
+Quit is discarded, avoiding keystrokes leaking through a newly opened modal.
+Dock/system termination, force-quit and ordinary window closing are separate
+paths, unchanged. No new dependencies, HOME config changes or version bump.
+Engram tools unavailable; decision/discovery recorded here instead.
+
+## Goal
+Protect accidental Cmd+Q/application-menu Quit with configurable confirmation.
+## Instructions
+Reuse workspace confirmation styling, compact modal, smallest scoped change.
+Keep prior uncommitted changes intact; no HOME config or Git staging/commits.
+## Discoveries
+- AppKit's standard Quit terminate: bypasses app actions; rerouted retained native
+  menu item into existing channel, restored original target/action/key on drop.
+- Modal opening within coalesced events requires stopping remaining terminal input.
+- An existing unrelated AI symlink-discovery test failed once in the full suite,
+  then passed independently and in the complete retry. No AI code changed.
+## Accomplished
+- Default-on confirm_quit, Behavior checkbox, example TOML/docs, serde backward
+  compatibility. Cancel initially focused; Cancel/Esc preserve PTYs/settings drafts.
+- Confirmed Quit reuses existing all-window persistence and process teardown;
+  disabling confirmation restores immediate Quit. Custom shortcut remains honored.
+- Five quit tests cover safe cancellation, coalesced input, remapping, actual
+  settings save/reload and multiwindow persistence/cleanup. Native AppKit menu
+  harness passes (Quit dispatched once; target/action/key restored afterward).
+- cargo fmt/check, strict all-target clippy and final workspace retry pass:
+  194 tests passed, zero failed, nine opt-in ignored. Earlier transient AI test
+  failure noted above, not silently ignored. Native menu opt-in passed separately.
+- Release build and target/Kiterm.app rebuilt; strict codesign verification passes.
+## Next Steps
+User should restart target/Kiterm.app and visually check Cmd+Q confirmation.
+Isolated direct bundle launch in this execution environment exited 1, then
+aborted 134 without diagnostic output; no visual/native keyboard acceptance is
+claimed. Native AppKit menu test passed with an OS LaunchServices warning.
+Ordinary window closing, Dock/system termination and force-quit remain unchanged.
+## Relevant Files
+- crates/app/src/main.rs — pending modal, Quit routing, keyboard suppression.
+- crates/app/src/settings.rs — confirm-before-quitting checkbox under Behavior.
+- crates/app/src/tests.rs — five new focused quit tests.
+- crates/config/src/lib.rs — default-on preference, legacy-config regression.
+- crates/platform/src/menu.rs — native Quit rerouting, retained originals/cleanup.
+- crates/platform/tests/native_menu.rs — real AppKit Quit/wake/restore validation.
+- config.example.toml, docs/SETTINGS.md — preference and guarded exit paths.
+- target/Kiterm.app — rebuilt local bundle (generated, not staged).
+Engram tools unavailable; mandatory session summary stored in this file instead.
+
+## Goal
+Suggest task-based commits for the current uncommitted changes.
+## Discoveries
+Several tasks share app/main.rs, app/tests.rs, terminal/lib.rs, renderer/lib.rs
+and config files. Whole-file staging would mix CPU/memory, scrollbar, Quit,
+sidebar and version tasks; interactive staging is needed for strict task commits.
+## Accomplished
+Reviewed git status/diffs including the two untracked files. Prepared six scoped
+commit groups, with interactive hunk selection for shared files. No staging,
+commits or source changes performed. Engram tools remain unavailable.
+## Next Steps
+User selects matching hunks, reviews git diff --cached, and creates commits.
+## Relevant Files
+- docs/SESSION.md — session record; all pending source paths listed by git status.
