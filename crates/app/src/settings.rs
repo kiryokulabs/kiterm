@@ -554,6 +554,10 @@ impl Settings {
     }
     fn interface(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.draft.sidebar_visible, "Show sidebar");
+        ui.checkbox(
+            &mut self.draft.scrollbar_visible,
+            "Show terminal scrollbar while scrolling",
+        );
         egui::Grid::new("interface-fields")
             .num_columns(2)
             .spacing([20.0, 12.0])
@@ -664,6 +668,16 @@ impl Settings {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 "Closing a workspace will terminate all its sessions without asking.",
+            );
+        }
+        ui.checkbox(
+            &mut self.draft.confirm_quit,
+            "Confirm before quitting Kiterm",
+        );
+        if !self.draft.confirm_quit {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Quitting Kiterm will terminate sessions in all windows without asking.",
             );
         }
     }
@@ -797,6 +811,7 @@ impl Settings {
             }
         }
         let snapshot = kiterm_terminal::Snapshot {
+            scroll: Default::default(),
             cols: 80,
             rows: 3,
             cells,
@@ -809,6 +824,7 @@ impl Settings {
             cell,
             &snapshot,
             &kiterm_renderer::PaintStyle {
+                cursor_visible: true,
                 font,
                 background: self.preview.background.0,
                 selection_background: self.preview.selection_background.0,

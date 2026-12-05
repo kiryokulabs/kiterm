@@ -52,8 +52,10 @@ pub struct Config {
     pub cursor_blink: bool,
     pub scrollback_lines: usize,
     pub scroll_speed: f32,
+    pub scrollbar_visible: bool,
     pub pane_resize_step: f32,
     pub confirm_workspace_close: bool,
+    pub confirm_quit: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -83,8 +85,10 @@ impl Default for Config {
             cursor_blink: false,
             scrollback_lines: 10_000,
             scroll_speed: 1.0,
+            scrollbar_visible: true,
             pane_resize_step: 20.0,
             confirm_workspace_close: true,
+            confirm_quit: true,
         }
     }
 }
@@ -613,6 +617,9 @@ mod settings_tests {
         let old = Config::parse("font_size=16\ntheme='midnight'", &Config::default()).unwrap();
         assert_eq!(old.theme, Theme::Midnight);
         assert!(old.confirm_workspace_close);
+        assert!(old.confirm_quit);
+        let disabled = Config::parse("confirm_quit=false", &old).unwrap();
+        assert!(!disabled.confirm_quit);
         assert_eq!(old.header_height(), 26.0);
         let config = Config {
             theme: Theme::Kanagawa,
@@ -699,5 +706,22 @@ mod opacity_tests {
                 Config::parse(&format!("background_opacity={value}"), &Config::default()).is_err()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod scrollbar_tests {
+    use super::*;
+    #[test]
+    fn scrollbar_defaults_on_and_false_survives_toml() {
+        let old: Config = toml::from_str("").unwrap();
+        assert!(old.scrollbar_visible);
+        let config: Config = toml::from_str("scrollbar_visible = false").unwrap();
+        assert!(!config.scrollbar_visible);
+        assert!(
+            !toml::from_str::<Config>(&toml::to_string(&config).unwrap())
+                .unwrap()
+                .scrollbar_visible
+        );
     }
 }

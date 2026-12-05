@@ -163,7 +163,13 @@ be reloaded (or Kiterm restarted), matching the shortcut dispatcher's behavior.
 - Default shell and working directory. Save checks both exist; new sessions use
   the shell. Existing workspace/session directory inheritance is unchanged.
 - Workspace-close confirmation toggle, enabled by default. Disabling it closes
-  workspace processes without asking. Pane/tab/window/quit behavior is unchanged.
+  workspace processes without asking. Pane/tab/window behavior is unchanged.
+- Quit confirmation toggle, enabled by default (TOML: confirm_quit = true).
+  Cmd+Q (or its configured replacement) and the macOS application menu Quit show
+  a confirmation before terminating sessions in all windows. Cancel or Escape
+  keeps sessions running. Disabling it restores immediate application quit.
+  Closing windows, Dock/system termination and force-quit are separate OS paths;
+  this option guards the application Quit action, not those paths.
 - Shortcut editor: add/remove entries, select actions, reset defaults and detect
   duplicate combinations through the same central Dispatcher as terminal input.
   Only saved bindings take effect; shell controls and unowned input are unchanged.
@@ -213,3 +219,17 @@ your other bindings):
 shortcut = "Cmd+F"
 action = "find"
 ```
+
+## Terminal scrollbar
+
+Settings → Interface → **Show terminal scrollbar while scrolling** controls a
+3-pixel overlay in each terminal (enabled by default). It appears when scrolling
+or navigating through history, stays while hovered/dragged, and otherwise fades
+out after about 1.3 seconds. Drag the thumb or click the track to move through
+actual scrollback. No terminal columns are reserved and PTY dimensions do not
+change. It stays hidden with no history and in alternate-screen apps such as Vim.
+
+TOML: `scrollbar_visible = false` disables it. Save and apply (or reload after a
+manual TOML edit) updates existing panes without restarting shells. Existing
+TOML/JSON files without this field use the enabled default; no schema migration
+or history changes are required. No ongoing animation is scheduled once hidden.
