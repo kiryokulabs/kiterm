@@ -1,4 +1,5 @@
 mod input;
+mod scrollbar;
 mod search;
 mod settings;
 use anyhow::{Context, Result};
@@ -136,8 +137,8 @@ fn sync_macos_app_bundle() {
             "<key>CFBundleExecutable</key><string>kiterm</string>\n",
             "<key>CFBundleIconFile</key><string>Kiterm.icns</string>\n",
             "<key>CFBundlePackageType</key><string>APPL</string>\n",
-            "<key>CFBundleShortVersionString</key><string>0.1.0</string>\n",
-            "<key>CFBundleVersion</key><string>1</string>\n",
+            "<key>CFBundleShortVersionString</key><string>", env!("CARGO_PKG_VERSION"), "</string>\n",
+            "<key>CFBundleVersion</key><string>", env!("CARGO_PKG_VERSION"), "</string>\n",
             "<key>LSMinimumSystemVersion</key><string>12.0</string>\n",
             "<key>NSHighResolutionCapable</key><true/>\n",
             "</dict></plist>\n"
@@ -176,6 +177,7 @@ struct App {
     dialog: Option<Dialog>,
     // Target workspace UUID and whether Cancel needs initial keyboard focus.
     pending_workspace_close: Option<(Uuid, bool)>,
+    pending_quit: Option<bool>,
     base_font_size: f32,
     terminal_events: Vec<Event>,
     searches: HashMap<Uuid, search::Search>,
@@ -211,7 +213,7 @@ struct App {
     git_refresh_requested: bool,
     last_git_query: Option<(PathBuf, i32)>,
     metrics_monitor: Option<kiterm_platform::metrics::SystemMonitor>,
-    metric_history: Vec<kiterm_platform::metrics::SystemSample>,
+    metric_history: Arc<Vec<kiterm_platform::metrics::SystemSample>>,
 }
 #[cfg(test)]
 const DIVIDER: f32 = 6.0;
@@ -234,6 +236,7 @@ impl App {
             toast: None,
             dialog: None,
             pending_workspace_close: None,
+            pending_quit: None,
             terminal_events: Vec::new(),
             searches: HashMap::new(),
             ime_preedit: None,
@@ -268,7 +271,7 @@ impl App {
             git_refresh_requested: false,
             last_git_query: None,
             metrics_monitor: None,
-            metric_history: Vec::new(),
+            metric_history: Arc::default(),
         })
     }
     fn minimum_pane(&self) -> [f32; 2] {
@@ -509,6 +512,46 @@ impl App {
             && self.pending_workspace_close.map(|(pending, _)| pending) != Some(id)
         {
             self.pending_workspace_close = Some((id, true));
+        }
+    }
+    fn request_quit(&mut self, ctx: &egui::Context) {
+        if self.quit {
+            return;
+        }
+        if self.preferences.confirm_quit {
+            self.pending_quit.get_or_insert(true);
+        } else {
+            self.quit = true;
+        }
+        ctx.request_repaint();
+    }
+    fn quit_modal(&mut self, ctx: &egui::Context) {
+        let Some(focus_cancel) = self.pending_quit else {
+            return;
+        };
+        self.pending_quit = Some(false);
+        let mut cancel = false;
+        let mut confirm = false;
+        let modal = egui::Modal::new(egui::Id::new(("confirm-quit", ctx.viewport_id())))
+            .show(ctx, |ui| {
+                ui.set_max_width(380.0);
+                ui.heading("Quit Kiterm?");
+                ui.label("All terminals and running processes in all windows will be terminated. Unsaved work may be lost.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let response = ui.button("Cancel");
+                    if focus_cancel { response.request_focus(); }
+                    cancel = response.clicked();
+                    confirm = ui.button("Quit Kiterm").clicked();
+                });
+            });
+        if cancel || modal.should_close() {
+            self.pending_quit = None;
+            ctx.request_repaint();
+        } else if confirm {
+            self.pending_quit = None;
+            self.quit = true;
+            ctx.request_repaint();
         }
     }
     fn workspace_close_modal(&mut self, ctx: &egui::Context) {
@@ -889,6 +932,9 @@ impl App {
         }
     }
     fn action(&mut self, action: Action, ctx: &egui::Context) {
+        if self.pending_quit.is_some() && action != Action::Quit {
+            return;
+        }
         ctx.request_repaint();
         use Action::*;
         match action {
@@ -986,7 +1032,8 @@ impl App {
                 self.close_window = true;
             }
             Quit => {
-                self.quit = true;
+                self.request_quit(ctx);
+                return;
             }
             ToggleFullscreen => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -1325,46 +1372,54 @@ impl App {
                     ((p.x - area.left()) / cell.x).floor().max(0.0) as usize,
                 )
             };
+            let (using_scrollbar, scrollbar_alpha) =
+                if !blocked && self.preferences.scrollbar_visible {
+                    scrollbar::interact(ui, terminal_id, rect, session)?
+                } else {
+                    (false, 0.0)
+                };
             if !blocked {
-                if response.clicked_by(egui::PointerButton::Primary)
-                    && ui.input(|i| i.modifiers.command)
-                {
-                    if let Some(p) = response.interact_pointer_pos() {
-                        let (r, c) = point(p);
-                        if let Some(url) = session.link_at(r, c)? {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                if !using_scrollbar {
+                    if response.clicked_by(egui::PointerButton::Primary)
+                        && ui.input(|i| i.modifiers.command)
+                    {
+                        if let Some(p) = response.interact_pointer_pos() {
+                            let (r, c) = point(p);
+                            if let Some(url) = session.link_at(r, c)? {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                            }
+                        }
+                    } else if response.triple_clicked_by(egui::PointerButton::Primary) {
+                        if let Some(p) = response.interact_pointer_pos() {
+                            let (r, c) = point(p);
+                            session.select_line(r, c)?;
+                        }
+                    } else if response.double_clicked_by(egui::PointerButton::Primary) {
+                        if let Some(p) = response.interact_pointer_pos() {
+                            let (r, c) = point(p);
+                            session.select_word(r, c)?;
                         }
                     }
-                } else if response.triple_clicked_by(egui::PointerButton::Primary) {
-                    if let Some(p) = response.interact_pointer_pos() {
-                        let (r, c) = point(p);
-                        session.select_line(r, c)?;
+                    if response.drag_started() {
+                        if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+                            let (r, c) = point(p);
+                            session.selection_start(
+                                r.min((area.height() / cell.y).floor().max(1.0) as usize - 1),
+                                c.min((area.width() / cell.x).floor().max(2.0) as usize - 1),
+                            )?;
+                        }
                     }
-                } else if response.double_clicked_by(egui::PointerButton::Primary) {
-                    if let Some(p) = response.interact_pointer_pos() {
-                        let (r, c) = point(p);
-                        session.select_word(r, c)?;
-                    }
-                }
-                if response.drag_started() {
-                    if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
-                        let (r, c) = point(p);
-                        session.selection_start(
-                            r.min((area.height() / cell.y).floor().max(1.0) as usize - 1),
-                            c.min((area.width() / cell.x).floor().max(2.0) as usize - 1),
-                        )?;
-                    }
-                }
-                if response.dragged() {
-                    if let Some(p) = response.interact_pointer_pos() {
-                        let (r, c) = point(p);
-                        session.selection_update(
-                            r.min((area.height() / cell.y).floor().max(1.0) as usize - 1),
-                            c.min((area.width() / cell.x).floor().max(2.0) as usize - 1),
-                        )?;
+                    if response.dragged() {
+                        if let Some(p) = response.interact_pointer_pos() {
+                            let (r, c) = point(p);
+                            session.selection_update(
+                                r.min((area.height() / cell.y).floor().max(1.0) as usize - 1),
+                                c.min((area.width() / cell.x).floor().max(2.0) as usize - 1),
+                            )?;
+                        }
                     }
                 }
-                if response.hovered() {
+                if response.hovered() || using_scrollbar {
                     let delta = ui.input(|i| i.smooth_scroll_delta.y);
                     if delta.abs() > 0.0 {
                         let remainder = self.scroll_remainder.entry(terminal_id).or_default();
@@ -1384,15 +1439,13 @@ impl App {
                     }
                 }
             }
-            let mut snapshot = session.snapshot()?;
-            if !focused {
-                snapshot.cursor = None;
-            }
+            let snapshot = session.snapshot()?;
+            let mut cursor_visible = focused;
             if focused && self.preferences.cursor_blink {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(250));
                 if (ui.input(|i| i.time) * 2.0) as u64 % 2 == 1 {
-                    snapshot.cursor = None;
+                    cursor_visible = false;
                 }
             }
             kiterm_renderer::paint(
@@ -1401,12 +1454,20 @@ impl App {
                 cell,
                 &snapshot,
                 &kiterm_renderer::PaintStyle {
+                    cursor_visible,
                     font,
                     background: self.appearance.background.0,
                     selection_background: self.appearance.selection_background.0,
                     selection_foreground: self.appearance.selection_foreground.0,
                     cursor: self.appearance.cursor.0,
                 },
+            );
+            scrollbar::paint(
+                ui,
+                rect,
+                snapshot.scroll,
+                ui_color(self.appearance.foreground),
+                scrollbar_alpha,
             );
             if terminal_input && session.exited.is_none() {
                 let (row, col) = snapshot.cursor.unwrap_or((0, 0));
@@ -1465,6 +1526,9 @@ impl App {
         let mut handled_key = false;
         let mut current_modifiers = ctx.input(|i| i.modifiers);
         for event in events {
+            if self.pending_quit.is_some() || self.quit {
+                break;
+            }
             let result = (|| -> Result<()> {
                 match event {
                     Event::Key {
@@ -1609,7 +1673,28 @@ impl App {
             }
         }
     }
+    fn sync_session_visibility(&mut self, ctx: &egui::Context) {
+        let window_visible =
+            !self.root_hidden && !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let workspace = self.manager.active();
+        let mut errors = Vec::new();
+        for (id, session) in &self.sessions {
+            let visible = window_visible
+                && workspace.is_some_and(|w| {
+                    w.panes.iter().any(|pane| {
+                        pane.active_tab == *id && (!w.zoomed || w.active_pane == pane.id)
+                    })
+                });
+            if let Err(error) = session.set_visible(visible) {
+                errors.push(error);
+            }
+        }
+        for error in errors {
+            self.report(Err(error));
+        }
+    }
     fn draw(&mut self, ctx: &egui::Context) {
+        self.sync_session_visibility(ctx);
         let active = self.active_terminal();
         let blocked = self.blocked();
         if blocked
@@ -1626,7 +1711,9 @@ impl App {
         if self.blocked()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            if self.pending_workspace_close.is_some() {
+            if self.pending_quit.is_some() {
+                self.pending_quit = None;
+            } else if self.pending_workspace_close.is_some() {
                 self.pending_workspace_close = None;
             } else if self.settings.take().is_some() {
                 self.install_fonts(ctx, None);
@@ -1752,16 +1839,24 @@ impl App {
             });
         self.dropped_files(ctx);
         self.input(ctx);
-        self.dialog(ctx);
-        self.settings_ui(ctx);
-        self.workspace_close_modal(ctx);
+        if self.pending_quit.is_some() {
+            self.quit_modal(ctx);
+        } else {
+            self.dialog(ctx);
+            self.settings_ui(ctx);
+            self.workspace_close_modal(ctx);
+        }
         if self.toast.as_ref().is_some_and(|toast| !toast.show(ctx)) {
             self.toast = None;
         }
+        self.sync_session_visibility(ctx);
         self.sync_focus(ctx);
     }
     fn blocked(&self) -> bool {
-        self.dialog.is_some() || self.settings.is_some() || self.pending_workspace_close.is_some()
+        self.dialog.is_some()
+            || self.settings.is_some()
+            || self.pending_workspace_close.is_some()
+            || self.pending_quit.is_some()
     }
     fn capture_events(&mut self, events: &mut Vec<Event>) {
         self.terminal_events.clear();
@@ -1808,7 +1903,7 @@ impl App {
                             | Action::ToggleFullscreen
                             | Action::Quit
                     )
-                ),
+                ) && (self.pending_quit.is_none() || self.dispatcher.dispatch(*key, *modifiers) == Some(Action::Quit)),
                 _ => false,
             };
             let modal_escape=blocked && matches!(event,
@@ -1841,6 +1936,9 @@ impl App {
         }
     }
     fn draw_panes(&mut self, ui: &mut egui::Ui) {
+        if ui.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            return;
+        }
         let Some(workspace) = self.manager.active() else {
             return;
         };
@@ -2073,6 +2171,7 @@ impl App {
         let action = match command {
             kiterm_platform::SettingsMenuAction::OpenSettings => Action::OpenSettings,
             kiterm_platform::SettingsMenuAction::ReloadConfiguration => Action::ReloadConfiguration,
+            kiterm_platform::SettingsMenuAction::Quit => Action::Quit,
         };
         let focused = ctx.input(|i| {
             i.raw

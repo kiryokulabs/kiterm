@@ -59,6 +59,7 @@ pub fn fonts_with_ui(
 }
 #[derive(Clone)]
 pub struct PaintStyle {
+    pub cursor_visible: bool,
     pub font: FontId,
     pub background: [u8; 3],
     pub selection_background: [u8; 3],
@@ -158,7 +159,7 @@ pub fn paint(ui: &Ui, rect: Rect, cell: Vec2, snapshot: &Snapshot, style: &Paint
             painter.line_segment([area.left_center(), area.right_center()], stroke);
         }
     }
-    if let Some((row, col)) = snapshot.cursor {
+    if let Some((row, col)) = snapshot.cursor.filter(|_| style.cursor_visible) {
         let pos = rect.min + Vec2::new(col as f32 * cell.x, row as f32 * cell.y);
         let area = match snapshot.cursor_shape {
             CursorStyle::Beam => Rect::from_min_size(pos, Vec2::new(2.0, cell.y)),
@@ -308,6 +309,7 @@ mod opacity_tests {
     fn default_cells_do_not_cover_transparency_but_application_backgrounds_and_text_stay_solid() {
         let ctx = egui::Context::default();
         let style = PaintStyle {
+            cursor_visible: true,
             font: FontId::monospace(14.0),
             background: [18, 20, 26],
             selection_background: [56, 70, 94],
@@ -332,6 +334,7 @@ mod opacity_tests {
             })
             .collect();
         let snapshot = Snapshot {
+            scroll: Default::default(),
             cols: 3,
             rows: 1,
             cells,

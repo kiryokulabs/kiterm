@@ -146,23 +146,26 @@ impl SystemSample {
 }
 /// Owned by the root application only. Extra windows consume the same samples.
 pub struct SystemMonitor {
-    samples: Arc<Mutex<VecDeque<SystemSample>>>,
+    samples: Arc<Mutex<Arc<Vec<SystemSample>>>>,
     stop: mpsc::Sender<()>,
     worker: Option<JoinHandle<()>>,
 }
 impl SystemMonitor {
     pub fn start() -> std::io::Result<Self> {
-        let samples = Arc::new(Mutex::new(VecDeque::with_capacity(HISTORY_LENGTH)));
+        let samples = Arc::new(Mutex::new(Arc::new(Vec::new())));
         let shared = samples.clone();
         let (stop, stopped) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("kiterm-metrics".into())
             .spawn(move || {
                 let mut sampler = Sampler::new();
+                let mut history = VecDeque::with_capacity(HISTORY_LENGTH);
                 loop {
                     let sample = sampler.sample(); // No lock held while calling the OS.
+                    push_sample(&mut history, sample);
+                    let published = Arc::new(history.iter().cloned().collect());
                     if let Ok(mut samples) = shared.lock() {
-                        push_sample(&mut samples, sample);
+                        *samples = published;
                     } else {
                         break;
                     }
@@ -178,10 +181,10 @@ impl SystemMonitor {
             worker: Some(worker),
         })
     }
-    pub fn samples(&self) -> Vec<SystemSample> {
+    pub fn samples(&self) -> Arc<Vec<SystemSample>> {
         self.samples
             .lock()
-            .map(|samples| samples.iter().cloned().collect())
+            .map(|samples| samples.clone())
             .unwrap_or_default()
     }
 }
@@ -283,6 +286,13 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(!monitor.samples().is_empty());
+        let first = monitor.samples();
+        for _ in 0..1000 {
+            assert!(
+                Arc::ptr_eq(&first, &monitor.samples()),
+                "Unchanged samples must not be deep-cloned"
+            );
+        }
         let start = Instant::now();
         drop(monitor);
         assert!(start.elapsed() < Duration::from_millis(500));

@@ -12,16 +12,29 @@ use kiterm_pty::Pty;
 use std::{
     path::Path,
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc, Mutex,
     },
 };
 
 #[derive(Clone)]
-struct Listener(Sender<Event>);
+struct Listener(Sender<Event>, Arc<AtomicBool>);
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
-        let _ = self.0.send(event);
+        // Unhandled notifications need no queue allocation. In particular OSC 52
+        // remains disabled, and protocol responses must wake even hidden sessions.
+        if matches!(
+            event,
+            Event::PtyWrite(_)
+                | Event::Title(_)
+                | Event::ResetTitle
+                | Event::ColorRequest(..)
+                | Event::TextAreaSizeRequest(_)
+        ) && self.0.send(event).is_ok()
+        {
+            self.1.store(true, Ordering::Release);
+        }
     }
 }
 struct Size {
@@ -42,9 +55,11 @@ impl Dimensions for Size {
 struct Emulator {
     term: Term<Listener>,
     parser: Processor,
+    snapshot: Option<Arc<Snapshot>>,
 }
 impl Emulator {
     fn feed(&mut self, bytes: &[u8]) {
+        self.snapshot = None;
         self.parser.advance(&mut self.term, bytes);
     }
 }
@@ -60,8 +75,16 @@ pub struct Cell {
     pub wide: bool,
     pub selected: bool,
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScrollState {
+    pub history: usize,
+    /// Lines above the live bottom; zero means following live output.
+    pub offset: usize,
+    pub rows: usize,
+}
 #[derive(Debug, Clone)]
 pub struct Snapshot {
+    pub scroll: ScrollState,
     pub cols: usize,
     pub rows: usize,
     pub cells: Vec<Cell>,
@@ -109,19 +132,28 @@ pub struct Session {
     size: (u16, u16),
     search_match: Option<alacritty_terminal::term::search::Match>,
     palette: Palette,
+    options: Option<(usize, CursorShape, bool)>,
+    visible: Arc<AtomicBool>,
+    repaint_pending: Arc<AtomicBool>,
 }
 impl Session {
     pub fn spawn(shell: &str, directory: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self> {
         let (sender, events) = mpsc::channel();
+        let visible = Arc::new(AtomicBool::new(true));
+        let repaint_pending = Arc::new(AtomicBool::new(false));
+        let urgent = Arc::new(AtomicBool::new(false));
         let emulator = Arc::new(Mutex::new(Emulator {
             term: Term::new(
                 Config::default(),
                 &Size { cols: 80, rows: 24 },
-                Listener(sender),
+                Listener(sender, urgent.clone()),
             ),
             parser: Processor::new(),
+            snapshot: None,
         }));
         let shared = emulator.clone();
+        let output_visible = visible.clone();
+        let pending = repaint_pending.clone();
         let pty = Pty::spawn(
             shell,
             directory,
@@ -131,6 +163,9 @@ impl Session {
                 if let Ok(mut emulator) = shared.lock() {
                     emulator.feed(bytes);
                 }
+                let urgent = urgent.swap(false, Ordering::AcqRel);
+                (output_visible.load(Ordering::Acquire) || urgent)
+                    && !pending.swap(true, Ordering::AcqRel)
             },
             wake,
         )?;
@@ -143,6 +178,9 @@ impl Session {
             size: (80, 24),
             search_match: None,
             palette: Palette::default(),
+            options: None,
+            visible,
+            repaint_pending,
         })
     }
     /// Update emulator defaults/history without restarting the PTY or clearing cells.
@@ -153,12 +191,21 @@ impl Session {
         shape: CursorShape,
         blinking: bool,
     ) -> Result<()> {
-        self.lock()?.term.set_options(Config {
-            scrolling_history: history,
-            default_cursor_style: ansi::CursorStyle { shape, blinking },
-            ..Config::default()
-        });
+        let options = (history, shape, blinking);
+        if self.palette == palette && self.options == Some(options) {
+            return Ok(());
+        }
+        {
+            let mut e = self.lock()?;
+            e.snapshot = None;
+            e.term.set_options(Config {
+                scrolling_history: history,
+                default_cursor_style: ansi::CursorStyle { shape, blinking },
+                ..Config::default()
+            });
+        }
         self.palette = palette;
+        self.options = Some(options);
         Ok(())
     }
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Emulator>> {
@@ -170,6 +217,7 @@ impl Session {
         self.exited.is_none() && self.pty.eof.load(std::sync::atomic::Ordering::Acquire)
     }
     pub fn poll(&mut self) -> Result<()> {
+        self.repaint_pending.store(false, Ordering::Release);
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::PtyWrite(text) => self.pty.write(text.as_bytes())?,
@@ -199,6 +247,19 @@ impl Session {
             self.exited = Some(status.into());
         }
         Ok(())
+    }
+    /// Hidden sessions still parse output/respond to programs; only visual work sleeps.
+    pub fn set_visible(&self, visible: bool) -> Result<()> {
+        if self.visible.swap(visible, Ordering::AcqRel) != visible {
+            self.repaint_pending.store(false, Ordering::Release);
+            if !visible {
+                self.lock()?.snapshot = None;
+            }
+        }
+        Ok(())
+    }
+    pub fn is_visible(&self) -> bool {
+        self.visible.load(Ordering::Acquire)
     }
     pub fn process_id(&self) -> Option<u32> {
         self.pty.process_id()
@@ -272,6 +333,7 @@ impl Session {
             let found = e
                 .term
                 .search_next(&mut regex, origin, direction, Side::Left, None);
+            e.snapshot = None;
             e.term.selection = found.as_ref().map(|m| {
                 let mut selection = Selection::new(SelectionType::Simple, *m.start(), Side::Left);
                 selection.update(*m.end(), Side::Right);
@@ -288,7 +350,9 @@ impl Session {
     }
     pub fn clear_search(&mut self) -> Result<()> {
         if self.search_match.take().is_some() {
-            self.lock()?.term.selection = None;
+            let mut e = self.lock()?;
+            e.term.selection = None;
+            e.snapshot = None;
         }
         Ok(())
     }
@@ -302,6 +366,7 @@ impl Session {
             // SIGWINCH output must not be parsed against the old grid dimensions.
             let mut emulator = self.lock()?;
             self.pty.resize(cols, rows)?;
+            emulator.snapshot = None;
             emulator.term.resize(Size {
                 cols: cols.into(),
                 rows: rows.into(),
@@ -311,7 +376,13 @@ impl Session {
         Ok(())
     }
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        self.lock()?.term.scroll_display(Scroll::Bottom);
+        {
+            let mut e = self.lock()?;
+            if e.term.grid().display_offset() != 0 {
+                e.term.scroll_display(Scroll::Bottom);
+                e.snapshot = None;
+            }
+        }
         self.pty.write(bytes)
     }
     pub fn paste(&mut self, text: &str) -> Result<()> {
@@ -327,6 +398,9 @@ impl Session {
             let mut e = self.lock()?;
             let changed = e.term.is_focused != focused;
             e.term.is_focused = focused;
+            if changed {
+                e.snapshot = None;
+            }
             changed && e.term.mode().contains(TermMode::FOCUS_IN_OUT)
         };
         if changed && self.exited.is_none() {
@@ -339,11 +413,44 @@ impl Session {
         Ok(*self.lock()?.term.mode())
     }
     pub fn scroll(&mut self, lines: i32) -> Result<()> {
-        self.lock()?.term.scroll_display(Scroll::Delta(lines));
+        let mut e = self.lock()?;
+        let offset = e.term.grid().display_offset();
+        e.term.scroll_display(Scroll::Delta(lines));
+        if offset != e.term.grid().display_offset() {
+            e.snapshot = None;
+        }
+        Ok(())
+    }
+    pub fn scroll_state(&self) -> Result<ScrollState> {
+        let e = self.lock()?;
+        Ok(ScrollState {
+            history: if e.term.mode().contains(TermMode::ALT_SCREEN) {
+                0
+            } else {
+                e.term.grid().history_size()
+            },
+            offset: e.term.grid().display_offset(),
+            rows: self.size.1 as usize,
+        })
+    }
+    pub fn scroll_to(&mut self, offset: usize) -> Result<()> {
+        let mut e = self.lock()?;
+        if e.term.mode().contains(TermMode::ALT_SCREEN) {
+            return Ok(());
+        }
+        let current = e.term.grid().display_offset();
+        let target = offset.min(e.term.grid().history_size());
+        let delta = (target as i64 - current as i64).clamp(i32::MIN as i64, i32::MAX as i64);
+        e.term.scroll_display(Scroll::Delta(delta as i32));
+        if target != current {
+            e.snapshot = None;
+        }
         Ok(())
     }
     pub fn clear_scrollback(&mut self) -> Result<()> {
-        self.lock()?.term.clear_screen(ansi::ClearMode::Saved);
+        let mut e = self.lock()?;
+        e.term.clear_screen(ansi::ClearMode::Saved);
+        e.snapshot = None;
         Ok(())
     }
     pub fn selection_start(&mut self, row: usize, col: usize) -> Result<()> {
@@ -359,6 +466,7 @@ impl Session {
     fn select_at(&mut self, row: usize, col: usize, kind: SelectionType) -> Result<()> {
         self.search_match = None;
         let mut e = self.lock()?;
+        e.snapshot = None;
         let offset = e.term.grid().display_offset();
         let point = Point::new(Line(row as i32 - offset as i32), Column(col));
         e.term.selection = Some(Selection::new(
@@ -370,6 +478,7 @@ impl Session {
     }
     pub fn selection_update(&mut self, row: usize, col: usize) -> Result<()> {
         let mut e = self.lock()?;
+        e.snapshot = None;
         let offset = e.term.grid().display_offset();
         if let Some(selection) = &mut e.term.selection {
             selection.update(
@@ -438,8 +547,21 @@ impl Session {
     pub fn selected_text(&self) -> Result<Option<String>> {
         Ok(self.lock()?.term.selection_to_string())
     }
-    pub fn snapshot(&self) -> Result<Snapshot> {
-        let e = self.lock()?;
+    /// One shared visible-grid snapshot, reused until the emulator changes.
+    pub fn snapshot(&self) -> Result<Arc<Snapshot>> {
+        let mut e = self.lock()?;
+        if let Some(snapshot) = &e.snapshot {
+            return Ok(snapshot.clone());
+        }
+        let scroll = ScrollState {
+            history: if e.term.mode().contains(TermMode::ALT_SCREEN) {
+                0
+            } else {
+                e.term.grid().history_size()
+            },
+            offset: e.term.grid().display_offset(),
+            rows: self.size.1 as usize,
+        };
         let content = e.term.renderable_content();
         let offset = content.display_offset;
         let cursor_row = content.cursor.point.line.0 + offset as i32;
@@ -503,13 +625,18 @@ impl Session {
                 selected,
             });
         }
-        Ok(Snapshot {
+        let snapshot = Arc::new(Snapshot {
+            scroll,
             cols: self.size.0.into(),
             rows: self.size.1.into(),
             cells,
             cursor,
             cursor_shape: content.cursor.shape,
-        })
+        });
+        if self.is_visible() {
+            e.snapshot = Some(snapshot.clone());
+        }
+        Ok(snapshot)
     }
 }
 pub use alacritty_terminal::term::TermMode as Mode;
@@ -545,9 +672,10 @@ mod tests {
             term: Term::new(
                 Config::default(),
                 &Size { cols: 80, rows: 24 },
-                Listener(sender),
+                Listener(sender, Arc::new(AtomicBool::new(false))),
             ),
             parser: Processor::new(),
+            snapshot: None,
         };
         e.feed(b"\x1b[31mR\x1b[0m ");
         for byte in "é界".as_bytes() {
@@ -656,7 +784,26 @@ mod interaction_tests {
     use super::*;
     fn session(output: &str, cols: u16) -> Session {
         let mut session = Session::spawn("/bin/sh", Path::new("/tmp"), Arc::new(|| {})).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        // A real, quiet process prevents late shell/SIGWINCH prompts from
+        // corrupting deterministic emulator fixtures.
+        session
+            .write(b"stty -echo; printf '\\033[2J\\033[HINTERACTION_READY'; exec /bin/sleep 60\r")
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let text: String = session
+                .snapshot()
+                .unwrap()
+                .cells
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect();
+            if text.starts_with("INTERACTION_READY") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         session.resize(cols, 6).unwrap();
         {
             let mut e = session.lock().unwrap();
@@ -665,6 +812,107 @@ mod interaction_tests {
         }
         session
     }
+    #[test]
+    fn unchanged_snapshots_share_storage_and_mutations_invalidate_it() {
+        let mut s = session(
+            "first café\r\nsecond\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven",
+            40,
+        );
+        let options = (Palette::default(), 10_000, CursorShape::Block, false);
+        s.configure(options.0.clone(), options.1, options.2, options.3)
+            .unwrap();
+        s.set_focused(true).unwrap();
+        let original = s.snapshot().unwrap();
+        for _ in 0..1000 {
+            assert!(Arc::ptr_eq(&original, &s.snapshot().unwrap()));
+        }
+        s.resize(40, 6).unwrap();
+        s.configure(options.0.clone(), options.1, options.2, options.3)
+            .unwrap();
+        s.set_focused(true).unwrap();
+        assert!(Arc::ptr_eq(&original, &s.snapshot().unwrap()));
+        let mut previous = original;
+        let mut changed = |s: &Session| {
+            let next = s.snapshot().unwrap();
+            assert!(!Arc::ptr_eq(&previous, &next));
+            assert!(Arc::ptr_eq(&next, &s.snapshot().unwrap()));
+            previous = next;
+        };
+        s.scroll(10).unwrap();
+        changed(&s);
+        s.select_word(0, 7).unwrap();
+        changed(&s);
+        s.selection_update(0, 10).unwrap();
+        changed(&s);
+        s.select_line(0, 0).unwrap();
+        changed(&s);
+        s.find("café", false, true).unwrap();
+        changed(&s);
+        s.clear_search().unwrap();
+        changed(&s);
+        s.lock().unwrap().feed(b"\r\nnew output");
+        changed(&s);
+        s.resize(45, 7).unwrap();
+        changed(&s);
+        let mut palette = options.0;
+        palette.foreground = [1, 2, 3];
+        s.configure(palette, 10_000, CursorShape::Beam, false)
+            .unwrap();
+        changed(&s);
+        s.set_focused(false).unwrap();
+        changed(&s);
+        s.clear_scrollback().unwrap();
+        changed(&s);
+    }
+
+    #[test]
+    #[ignore = "opt-in microbenchmark; compares snapshot reuse, not overall CPU/RSS"]
+    fn benchmark_snapshot_reuse() {
+        let mut s = session("benchmark", 120);
+        s.resize(120, 40).unwrap();
+        let stable = s.snapshot().unwrap();
+        let iterations = 500;
+        let start = std::time::Instant::now();
+        for _ in 0..iterations {
+            let next = std::hint::black_box(s.snapshot().unwrap());
+            assert!(Arc::ptr_eq(&stable, &next));
+        }
+        let cached = start.elapsed();
+        let start = std::time::Instant::now();
+        for _ in 0..iterations {
+            s.lock().unwrap().snapshot = None;
+            std::hint::black_box(s.snapshot().unwrap());
+        }
+        let rebuilt = start.elapsed();
+        eprintln!(
+            "{iterations} snapshots of 120x40 cells: cached={cached:?}, forced rebuild={rebuilt:?}"
+        );
+    }
+
+    #[test]
+    fn scrollbar_state_tracks_history_clamps_and_stays_out_of_alternate_screen() {
+        let mut s = session("a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh", 40);
+        let before = s.snapshot().unwrap();
+        assert!(before.scroll.history > 0);
+        assert_eq!(before.scroll.offset, 0);
+        s.scroll_to(usize::MAX).unwrap();
+        let top = s.snapshot().unwrap();
+        assert_eq!(top.scroll.offset, top.scroll.history);
+        assert_eq!(top.scroll, s.scroll_state().unwrap());
+        s.scroll_to(top.scroll.offset).unwrap();
+        assert!(Arc::ptr_eq(&top, &s.snapshot().unwrap()));
+        s.lock().unwrap().feed(b"\x1b[?1049h");
+        assert_eq!(s.scroll_state().unwrap().history, 0);
+        s.scroll_to(usize::MAX).unwrap();
+        assert_eq!(s.snapshot().unwrap().scroll.history, 0);
+        s.lock().unwrap().feed(b"\x1b[?1049l");
+        assert!(s.scroll_state().unwrap().history > 0);
+        s.scroll_to(0).unwrap();
+        assert_eq!(s.snapshot().unwrap().scroll.offset, 0);
+        s.clear_scrollback().unwrap();
+        assert_eq!(s.snapshot().unwrap().scroll.history, 0);
+    }
+
     #[test]
     fn word_and_line_selection_use_emulator_boundaries_and_scrollback() {
         let mut s = session("first café second\r\nlong wrapped logical line here", 20);
@@ -721,5 +969,99 @@ mod interaction_tests {
         s.select_word(0, 0).unwrap();
         assert_eq!(s.selected_text().unwrap().as_deref(), Some("e\u{301}"));
         assert_eq!(snap.cursor, Some((0, 15)));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod visibility_tests {
+    use super::*;
+    use std::{
+        sync::atomic::AtomicUsize,
+        time::{Duration, Instant},
+    };
+    fn wait(s: &Session, needle: &str) {
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            let text: String = s
+                .snapshot()
+                .unwrap()
+                .cells
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect();
+            if text.contains(needle) {
+                return;
+            }
+            assert!(Instant::now() < until, "missing {needle}: {text}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn hidden_output_keeps_history_and_protocol_replies_without_visual_wakes() {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = wakes.clone();
+        let mut s = Session::spawn(
+            "/bin/sh",
+            Path::new("/tmp"),
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }),
+        )
+        .unwrap();
+        s.write(b"stty -echo; esc=$(printf '\\033'); printf '\\033[2J\\033[HREADY'; while IFS= read -r value; do case \"$value\" in QUERY) printf '\\033[6n';; FLOOD) i=0; while [ \"$i\" -lt 64 ]; do printf '%1024s\\n' ''; i=$((i+1)); done; printf 'FLOOD_DONE\\n';; EXIT) exit;; \"$esc[\"*) printf 'QUERY_ACK\\n';; *) printf 'OUT:%s\\n' \"$value\";; esac; done\r").unwrap();
+        wait(&s, "READY");
+        s.poll().unwrap();
+        let pid = s.process_id();
+        let visible = s.snapshot().unwrap();
+        let weak = Arc::downgrade(&visible);
+        drop(visible);
+        s.set_visible(false).unwrap();
+        assert!(
+            weak.upgrade().is_none(),
+            "Hiding must release only the derived grid cache"
+        );
+        let before = wakes.load(Ordering::Relaxed);
+        s.write(b"hidden-token\r").unwrap();
+        wait(&s, "OUT:hidden-token");
+        assert_eq!(wakes.load(Ordering::Relaxed), before);
+        assert!(s.lock().unwrap().snapshot.is_none());
+        s.write(b"QUERY\r").unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while wakes.load(Ordering::Relaxed) == before {
+            assert!(Instant::now() < until, "Hidden protocol query did not wake");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.poll().unwrap();
+        s.write(b"\r").unwrap();
+        wait(&s, "QUERY_ACK");
+
+        s.set_visible(true).unwrap();
+        s.poll().unwrap();
+        let before = wakes.load(Ordering::Relaxed);
+        s.write(b"FLOOD\r").unwrap();
+        wait(&s, "FLOOD_DONE");
+        assert_eq!(
+            wakes.load(Ordering::Relaxed) - before,
+            1,
+            "Many PTY reads must share one pending visual wake"
+        );
+        s.poll().unwrap();
+        assert!(
+            s.find("OUT:hidden-token", false, true).unwrap(),
+            "Hidden history was lost"
+        );
+        assert_eq!(s.process_id(), pid);
+        s.set_visible(false).unwrap();
+        let before = wakes.load(Ordering::Relaxed);
+        s.write(b"EXIT\r").unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !s.awaiting_exit() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            wakes.load(Ordering::Relaxed) > before,
+            "Hidden EOF must wake"
+        );
     }
 }

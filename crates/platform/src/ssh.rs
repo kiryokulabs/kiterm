@@ -2,6 +2,26 @@
 use std::path::Path;
 
 pub fn destination(pid: u32) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        // Most foreground processes are local shells/jobs. A small stack buffer
+        // avoids allocating/reading the 128 KiB argv buffer for all of them.
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: proc_pidpath writes at most the provided buffer length.
+        let count =
+            unsafe { libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), path.len() as u32) };
+        if count > 0 {
+            use std::os::unix::ffi::OsStrExt;
+            if let Ok(path) = std::ffi::CStr::from_bytes_until_nul(&path) {
+                if Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())).file_name()
+                    != Some(std::ffi::OsStr::new("ssh"))
+                {
+                    return None;
+                }
+            }
+        }
+        // If inspection is denied, retain the previous argv-based fallback.
+    }
     parse(&arguments(pid)?)
 }
 fn parse(args: &[String]) -> Option<String> {

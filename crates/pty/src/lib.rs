@@ -25,7 +25,7 @@ impl Pty {
         directory: &Path,
         cols: u16,
         rows: u16,
-        mut output: impl FnMut(&[u8]) + Send + 'static,
+        mut output: impl FnMut(&[u8]) -> bool + Send + 'static,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self> {
         let pair = native_pty_system()
@@ -68,8 +68,11 @@ impl Pty {
                     match reader.read(&mut bytes) {
                         Ok(0) => break,
                         Ok(count) => {
-                            output(&bytes[..count]);
-                            wake();
+                            // The consumer decides whether output needs an event-loop wake.
+                            // EOF below always notifies, even for an invisible consumer.
+                            if output(&bytes[..count]) {
+                                wake();
+                            }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(e) => {
@@ -185,7 +188,7 @@ mod tests {
             Path::new("/tmp"),
             80,
             24,
-            |_| {},
+            |_| true,
             Arc::new(|| {}),
         )
         .unwrap();
@@ -194,7 +197,7 @@ mod tests {
             Path::new("/tmp"),
             80,
             24,
-            |_| {},
+            |_| true,
             Arc::new(|| {}),
         )
         .unwrap();

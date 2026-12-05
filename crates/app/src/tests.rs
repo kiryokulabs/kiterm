@@ -1706,7 +1706,8 @@ fn metrics_footer_reserves_only_its_height_and_preserves_live_terminal_sessions(
         cpu_percent: Some(25.0),
         gpu_percent: Some(50.0),
         ..Default::default()
-    }];
+    }]
+    .into();
     let before = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let output = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
     let after = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -3228,6 +3229,511 @@ fn pending_composition_does_not_block_or_leak_into_another_pane() {
         Modifiers::NONE,
     );
     assert!(!text(&app.sessions[&first]).contains("STALE"));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unchanged_frames_reuse_visible_grids_and_hidden_tabs_release_only_their_cache() {
+    let (mut app, ctx, dir) = fixture();
+    let first = app.active_terminal().unwrap();
+    // Handshake before deterministic no-output frame assertions.
+    app.sessions
+        .get_mut(&first)
+        .unwrap()
+        .write(b"stty -echo; printf '\\033[2J\\033[HCACHE_READY'; exec /bin/sleep 30\r")
+        .unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&first]).starts_with("CACHE_READY")
+    });
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let original = app.sessions[&first].snapshot().unwrap();
+    for _ in 0..100 {
+        frame(&mut app, &ctx, vec![], Modifiers::NONE);
+        assert!(Arc::ptr_eq(
+            &original,
+            &app.sessions[&first].snapshot().unwrap()
+        ));
+    }
+    let weak = Arc::downgrade(&original);
+    drop(original);
+    app.action(Action::NewTab, &ctx);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(!app.sessions[&first].is_visible());
+    assert!(weak.upgrade().is_none());
+    assert!(app.sessions[&app.active_terminal().unwrap()].is_visible());
+    app.action(Action::PreviousTab, &ctx);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(app.sessions[&first].is_visible());
+    assert!(text(&app.sessions[&first]).starts_with("CACHE_READY"));
+    app.action(Action::SplitRight, &ctx);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let second = app.active_terminal().unwrap();
+    assert!(app.sessions[&first].is_visible() && app.sessions[&second].is_visible());
+    app.action(Action::ToggleSplitZoom, &ctx);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(!app.sessions[&first].is_visible() && app.sessions[&second].is_visible());
+    app.action(Action::ToggleSplitZoom, &ctx);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(app.sessions[&first].is_visible());
+    let cached = app.sessions[&first].snapshot().unwrap();
+    let weak = Arc::downgrade(&cached);
+    drop(cached);
+    let mut raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 800.0),
+        )),
+        ..Default::default()
+    };
+    raw.viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .minimized = Some(true);
+    app.capture_events(&mut raw.events);
+    let _ = ctx.run(raw, |ctx| app.draw(ctx));
+    assert!(!app.sessions[&first].is_visible() && !app.sessions[&second].is_visible());
+    assert!(weak.upgrade().is_none());
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(app.sessions[&first].is_visible());
+    assert!(text(&app.sessions[&first]).starts_with("CACHE_READY"));
+    app.manager.create("Other".into(), dir.clone());
+    app.reconcile(&ctx);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(!app.sessions[&first].is_visible() && !app.sessions[&second].is_visible());
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn terminal_scrollbar_is_transient_draggable_and_configurable_without_resizing() {
+    fn timed(
+        app: &mut App,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<Event>,
+    ) -> egui::FullOutput {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        app.capture_events(&mut raw.events);
+        ctx.run(raw, |ctx| app.draw(ctx))
+    }
+    fn bars(output: &egui::FullOutput) -> Vec<Rect> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.width() == 3.0 && rect.rect.height() >= 18.0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let (mut app, ctx, dir) = fixture();
+    let id = app.active_terminal().unwrap();
+    let pid = app.sessions[&id].process_id();
+    app.sessions.get_mut(&id).unwrap().write(b"stty -echo; printf '\\033[2J\\033[H'; i=0; while [ \"$i\" -lt 100 ]; do printf 'ROW_%s\\n' \"$i\"; i=$((i+1)); done; printf 'SCROLL_READY'; exec /bin/sleep 60\r").unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&id]).contains("SCROLL_READY")
+    });
+    let initial = timed(&mut app, &ctx, 1.0, vec![]);
+    assert!(bars(&initial).is_empty());
+    let grid = app.sessions[&id].snapshot().unwrap();
+    assert!(grid.scroll.history > 0);
+    let dimensions = (grid.cols, grid.rows);
+    app.sessions.get_mut(&id).unwrap().scroll(5).unwrap();
+    let visible = timed(&mut app, &ctx, 1.1, vec![]);
+    let bar = bars(&visible)[0];
+    let pane = app.geometry().panes[0].1;
+    assert!(bar.right() <= pane.x + pane.width && bar.left() > pane.x + pane.width - 10.0);
+    assert_eq!(
+        (
+            app.sessions[&id].snapshot().unwrap().cols,
+            app.sessions[&id].snapshot().unwrap().rows
+        ),
+        dimensions
+    );
+    let start = bar.center();
+    timed(&mut app, &ctx, 1.2, vec![Event::PointerMoved(start)]);
+    timed(
+        &mut app,
+        &ctx,
+        1.21,
+        vec![Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    let target = egui::pos2(
+        start.x,
+        pane.y + app.preferences.header_height() + bar.height() / 2.0 + 4.0,
+    );
+    timed(&mut app, &ctx, 1.3, vec![Event::PointerMoved(target)]);
+    timed(
+        &mut app,
+        &ctx,
+        1.31,
+        vec![Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    let scroll = app.sessions[&id].scroll_state().unwrap();
+    assert_eq!(
+        scroll.offset, scroll.history,
+        "Dragging the thumb to the top must scroll the real grid"
+    );
+    assert!(app.sessions[&id].selected_text().unwrap().is_none());
+    let away = egui::pos2(pane.x + pane.width / 2.0, pane.y + pane.height / 2.0);
+    timed(&mut app, &ctx, 1.4, vec![Event::PointerMoved(away)]);
+    let hidden = timed(&mut app, &ctx, 3.0, vec![]);
+    assert!(bars(&hidden).is_empty());
+    assert!(
+        timed(&mut app, &ctx, 3.1, vec![]).viewport_output[&egui::ViewportId::ROOT].repaint_delay
+            >= Duration::from_millis(100)
+    );
+    let wheel = timed(
+        &mut app,
+        &ctx,
+        3.2,
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -100.0),
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert!(!bars(&wheel).is_empty());
+
+    app.action(Action::OpenSettings, &ctx);
+    click_label(&mut app, &ctx, "Interface");
+    click_label(&mut app, &ctx, "Show terminal scrollbar while scrolling");
+    assert!(
+        app.preferences.scrollbar_visible,
+        "Setting must remain staged until Save"
+    );
+    assert!(!app.settings.as_ref().unwrap().draft.scrollbar_visible);
+    click_label(&mut app, &ctx, "Save and apply");
+    assert!(!app.preferences.scrollbar_visible);
+    assert!(
+        !kiterm_config::Config::parse(
+            &std::fs::read_to_string(&app.config_path).unwrap(),
+            &Config::default()
+        )
+        .unwrap()
+        .scrollbar_visible
+    );
+    assert!(
+        !kiterm_persistence::load(&app.state_path)
+            .unwrap()
+            .unwrap()
+            .preferences
+            .scrollbar_visible
+    );
+    app.sessions.get_mut(&id).unwrap().scroll_to(0).unwrap();
+    let disabled = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(bars(&disabled).is_empty());
+    assert_eq!(app.sessions[&id].process_id(), pid);
+    assert_eq!(
+        (
+            app.sessions[&id].snapshot().unwrap().cols,
+            app.sessions[&id].snapshot().unwrap().rows
+        ),
+        dimensions
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn expanded_sidebar_ai_and_git_icons_toggle_existing_panels_and_use_custom_hints() {
+    let (mut app, ctx, dir) = fixture();
+    let id = app.active_terminal().unwrap();
+    let pid = app.sessions[&id].process_id();
+    let mut config = app.preferences.clone();
+    config.sidebar_visible = true;
+    for (action, shortcut) in [
+        (Action::ToggleAiUsage, "Option+Cmd+J"),
+        (Action::ToggleGitPanel, "Option+Cmd+G"),
+    ] {
+        config
+            .keybindings
+            .iter_mut()
+            .find(|binding| binding.action == action)
+            .unwrap()
+            .shortcut = shortcut.into();
+    }
+    app.accept_configuration(config, &ctx).unwrap();
+    ctx.style_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.tooltip_grace_time = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert_eq!(app.content_bounds.x, app.preferences.sidebar_width);
+    let (ai, stroke) = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Path(path)
+                if path.points.len() == 9
+                    && path.points.iter().all(|p| {
+                        p.x < app.preferences.sidebar_width && p.y < app.preferences.header_height()
+                    }) =>
+            {
+                Some((
+                    egui::Rect::from_points(&path.points).center(),
+                    path.stroke.clone(),
+                ))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(stroke.width, 1.0);
+    assert_eq!(
+        stroke.color,
+        egui::epaint::ColorMode::Solid(ui_color(app.appearance.muted))
+    );
+    let git_nodes: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Circle(circle)
+                if circle.radius == 1.6
+                    && circle.center.x < app.preferences.sidebar_width
+                    && circle.center.y < app.preferences.header_height() =>
+            {
+                assert_eq!(circle.stroke.width, 1.0);
+                assert_eq!(circle.stroke.color, ui_color(app.appearance.muted));
+                Some(circle.center)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(git_nodes.len(), 3);
+    let git = egui::Rect::from_points(&git_nodes).center();
+    assert!(ai.x > 56.0 && git.x > ai.x);
+    assert!((ai.y - app.preferences.header_height() / 2.0).abs() < 1.0);
+    assert!((git.y - app.preferences.header_height() / 2.0).abs() < 1.0);
+    for (pos, expected) in [
+        (ai, "AI usage · Option+Cmd+J"),
+        (git, "Git activity · Option+Cmd+G"),
+    ] {
+        let mut output = egui::FullOutput::default();
+        for _ in 0..6 {
+            output = frame(
+                &mut app,
+                &ctx,
+                vec![Event::PointerMoved(pos)],
+                Modifiers::NONE,
+            );
+        }
+        assert!(
+            painted_text(&output).iter().any(|(s, _)| s == expected),
+            "Expected {expected} at {pos:?}; labels: {:?}",
+            painted_text(&output)
+                .iter()
+                .filter(|(s, _)| s.len() > 1)
+                .collect::<Vec<_>>()
+        );
+    }
+    click(&mut app, &ctx, ai);
+    assert!(app.ai_panel_visible && !app.git_panel_visible);
+    click(&mut app, &ctx, git);
+    assert!(app.ai_panel_visible && app.git_panel_visible);
+    click(&mut app, &ctx, ai);
+    click(&mut app, &ctx, git);
+    assert!(!app.ai_panel_visible && !app.git_panel_visible);
+    assert_eq!(app.active_terminal(), Some(id));
+    assert_eq!(app.sessions[&id].process_id(), pid);
+    assert!(app.preferences.sidebar_visible);
+
+    app.preferences.sidebar_visible = false;
+    let collapsed = frame(
+        &mut app,
+        &ctx,
+        vec![Event::PointerMoved(egui::pos2(600.0, 400.0))],
+        Modifiers::NONE,
+    );
+    assert_eq!(app.content_bounds.x, 44.0);
+    assert!(!collapsed.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Path(path)
+        if path.points.len()==9 && path.points.iter().all(|p|p.x<app.preferences.sidebar_width && p.y<100.0))));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn quit_confirmation_cancel_escape_and_enter_preserve_running_sessions() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    key(&mut app, &ctx, Key::Q, cmd());
+    assert!(app.pending_quit.is_some());
+    assert!(!app.quit);
+    key(&mut app, &ctx, Key::Q, cmd());
+    assert!(app.pending_quit.is_some());
+    key(&mut app, &ctx, Key::T, cmd());
+    assert_eq!(app.sessions.len(), 1);
+    let mut events = vec![Event::Text("SHOULD_NOT_REACH_SHELL".into())];
+    app.capture_events(&mut events);
+    assert!(app.terminal_events.is_empty());
+    key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+    assert!(!app.quit, "Cancel is the initial focused button");
+    app.action(Action::Quit, &ctx);
+    click_label(&mut app, &ctx, "Cancel");
+    assert!(app.pending_quit.is_none());
+    app.action(Action::OpenSettings, &ctx);
+    app.settings.as_mut().unwrap().draft.font_size = 23.0;
+    app.action(Action::Quit, &ctx);
+    key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    assert!(app.pending_quit.is_none());
+    assert_eq!(app.settings.as_ref().unwrap().draft.font_size, 23.0);
+    key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    assert!(app.settings.is_none());
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"printf 'QUIT_CANCEL_%s\\n' ALIVE\r")
+        .unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("QUIT_CANCEL_ALIVE")
+    });
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn confirmed_quit_uses_existing_all_window_persistence_and_cleanup() {
+    let (mut root, ctx, dir) = fixture();
+    let mut manager = WorkspaceManager::default();
+    manager.create("Other window".into(), dir.clone());
+    let mut child = App::new(manager, root.preferences.clone(), dir.join("child.json")).unwrap();
+    child.reconcile(&ctx);
+    let terminal = child.active_terminal().unwrap();
+    let pid = child.sessions[&terminal].process_id();
+    root.windows
+        .push((egui::ViewportId::from_hash_of("quit-child"), child));
+    root.root_hidden = true;
+    root.native_menu_action(kiterm_platform::SettingsMenuAction::Quit, &ctx);
+    assert!(root.pending_quit.is_none());
+    assert!(root.windows[0].1.pending_quit.is_some());
+    assert!(!root.quit);
+    assert_eq!(root.windows[0].1.sessions[&terminal].process_id(), pid);
+    key(&mut root.windows[0].1, &ctx, Key::Escape, Modifiers::NONE);
+    assert!(!root.windows[0].1.quit);
+    root.root_hidden = false;
+    root.action(Action::Quit, &ctx);
+    click_label(&mut root, &ctx, "Quit Kiterm");
+    assert!(root.quit);
+    assert_eq!(root.sessions.len(), 1);
+    assert_eq!(root.windows[0].1.sessions.len(), 1);
+    eframe::App::on_exit(&mut root);
+    assert!(root.sessions.is_empty());
+    assert!(root.windows[0].1.sessions.is_empty());
+    assert!(kiterm_persistence::load(&root.state_path)
+        .unwrap()
+        .is_some());
+    assert!(kiterm_persistence::load(&dir.join("child.json"))
+        .unwrap()
+        .is_some());
+    drop(root);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn settings_can_disable_quit_confirmation_and_persist_it() {
+    let (mut app, ctx, dir) = fixture();
+    assert!(app.preferences.confirm_quit);
+    app.action(Action::OpenSettings, &ctx);
+    click_label(&mut app, &ctx, "Behavior");
+    click_label(&mut app, &ctx, "Confirm before quitting Kiterm");
+    assert!(!app.settings.as_ref().unwrap().draft.confirm_quit);
+    click_label(&mut app, &ctx, "Save and apply");
+    assert!(!app.preferences.confirm_quit);
+    assert!(app.preferences.confirm_workspace_close);
+    let saved: Config =
+        toml::from_str(&std::fs::read_to_string(&app.config_path).unwrap()).unwrap();
+    assert!(!saved.confirm_quit);
+    let state = kiterm_persistence::load(&app.state_path).unwrap().unwrap();
+    assert!(!state.preferences.confirm_quit);
+    key(&mut app, &ctx, Key::Q, cmd());
+    assert!(app.quit);
+    assert!(app.pending_quit.is_none());
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn quit_confirmation_uses_custom_dispatcher_binding() {
+    let (mut app, ctx, dir) = fixture();
+    let mut bindings = kiterm_keybindings::defaults();
+    bindings.retain(|b| b.action != Action::Quit);
+    bindings.push(kiterm_keybindings::Binding {
+        shortcut: "Option+Cmd+Q".into(),
+        action: Action::Quit,
+    });
+    app.dispatcher = Dispatcher::new(&bindings).unwrap();
+    key(&mut app, &ctx, Key::Q, cmd());
+    assert!(app.pending_quit.is_none());
+    key(&mut app, &ctx, Key::Q, Modifiers { alt: true, ..cmd() });
+    assert!(app.pending_quit.is_some());
+    assert!(!app.quit);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn quit_stops_coalesced_terminal_input_after_the_shortcut() {
+    let (mut app, ctx, dir) = fixture();
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::Key {
+                key: Key::Q,
+                physical_key: Some(Key::Q),
+                pressed: true,
+                repeat: false,
+                modifiers: cmd(),
+            },
+            Event::Text("touch SHOULD_NOT_EXIST\r".into()),
+            Event::Key {
+                key: Key::Enter,
+                physical_key: Some(Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+    );
+    assert!(app.pending_quit.is_some());
+    assert!(!app.quit);
+    key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"printf 'AFTER_%s\\n' QUIT\r")
+        .unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("AFTER_QUIT")
+    });
+    assert!(!dir.join("SHOULD_NOT_EXIST").exists());
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }

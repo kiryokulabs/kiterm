@@ -47,7 +47,8 @@ pub fn ai_usage_panel(
         .show(ctx, |ui| {
             ui.style_mut().override_font_id = Some(FontId::proportional(11.5));
             ui.horizontal(|ui| {
-                draw_ai_icon(ui, super::color(colors.accent));
+                let (icon, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                draw_ai_icon(ui.painter(), icon, super::color(colors.accent), 1.15);
                 ui.label(RichText::new("AI usage").strong().size(13.0));
                 ui.label(RichText::new("LOCAL · READ ONLY").small().color(super::color(colors.muted)));
                 if busy { ui.spinner(); ui.weak("Reading usage…"); }
@@ -74,7 +75,8 @@ pub fn ai_usage_panel(
                 let year_end=NaiveDate::from_ymd_opt(view.year,12,31).unwrap_or(today);
                 let (start,end)=if view.period==0 { (year_start,year_end.min(today)) }
                     else { (today.checked_sub_days(Days::new(u64::from(view.period-1))).unwrap_or(today),today) };
-                let total=snapshot.totals(view.provider,start,end);
+                let all=snapshot.totals(None,start,end);
+                let total=if view.provider.is_none() { all.clone() } else { snapshot.totals(view.provider,start,end) };
                 ui.add_space(6.0);
                 if snapshot.collected_at.is_none() {
                     ui.weak("Waiting for the first local scan. Large histories may take a moment.");
@@ -99,7 +101,6 @@ pub fn ai_usage_panel(
                         for provider in Provider::ALL {
                             if view.provider.is_some_and(|p|p!=provider) { continue; }
                             let usage=snapshot.totals(Some(provider),start,end);
-                            let all=snapshot.totals(None,start,end);
                             let status=snapshot.providers.iter().find(|s|s.provider==provider);
                             egui::Frame::NONE.inner_margin(8.0).stroke(Stroke::new(1.0,super::color(colors.divider))).show(ui,|ui| {
                                 ui.vertical(|ui| {
@@ -182,10 +183,9 @@ pub fn ai_usage_panel(
         });
     response
 }
-fn draw_ai_icon(ui: &mut egui::Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+pub(super) fn draw_ai_icon(painter: &egui::Painter, rect: Rect, color: Color32, width: f32) {
     let p = |x: f32, y: f32| rect.min + Vec2::new(x, y);
-    let stroke = Stroke::new(1.15, color);
+    let stroke = Stroke::new(width, color);
     let star = vec![
         p(6.5, 2.0),
         p(7.9, 6.1),
@@ -197,12 +197,10 @@ fn draw_ai_icon(ui: &mut egui::Ui, color: Color32) {
         p(5.1, 6.1),
         p(6.5, 2.0),
     ];
-    ui.painter().add(egui::Shape::line(star, stroke));
+    painter.add(egui::Shape::line(star, stroke));
     let small = Stroke::new(1.0, color);
-    ui.painter()
-        .line_segment([p(10.2, 2.8), p(13.0, 2.8)], small);
-    ui.painter()
-        .line_segment([p(11.6, 1.4), p(11.6, 4.2)], small);
+    painter.line_segment([p(10.2, 2.8), p(13.0, 2.8)], small);
+    painter.line_segment([p(11.6, 1.4), p(11.6, 4.2)], small);
 }
 fn provider_color(provider: Provider, colors: &ThemeColors) -> Color32 {
     super::color(
