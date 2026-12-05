@@ -1319,7 +1319,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kiterm-app"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1344,7 +1344,7 @@ dependencies = [
 
 [[package]]
 name = "kiterm-config"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "kiterm-keybindings",
@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "kiterm-keybindings"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "egui",
@@ -1364,7 +1364,7 @@ dependencies = [
 
 [[package]]
 name = "kiterm-layout"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "kiterm-persistence"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1387,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "kiterm-platform"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1403,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "kiterm-pty"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "kiterm-platform",
@@ -1414,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "kiterm-renderer"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "egui",
  "kiterm-terminal",
@@ -1422,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "kiterm-terminal"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -1432,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "kiterm-ui"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "egui",
@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "kiterm-workspace"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "chrono",

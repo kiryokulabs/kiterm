@@ -3,12 +3,14 @@ set -eu
 [ "$(uname -s)" = Darwin ] || { echo "macOS is required" >&2; exit 1; }
 cd "$(dirname "$0")/.."
 cargo build --release -p kiterm-app
+package_id=$(cargo pkgid -p kiterm-app)
+version=${package_id##*@}
 bundle=target/Kiterm.app
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 rm -f "$bundle/Contents/MacOS/kiterm"
 cp target/release/kiterm-app "$bundle/Contents/MacOS/kiterm"
 cp assets/icon/kiterm.icns "$bundle/Contents/Resources/Kiterm.icns"
-cat > "$bundle/Contents/Info.plist" <<'PLIST'
+cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -18,8 +20,8 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>kiterm</string>
 <key>CFBundleIconFile</key><string>Kiterm.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
