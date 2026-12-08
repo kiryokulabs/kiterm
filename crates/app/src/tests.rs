@@ -3962,6 +3962,171 @@ fn altgr_presses_write_text_instead_of_firing_ctrl_alt_shortcuts() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn wheel(unit: egui::MouseWheelUnit, dy: f32, modifiers: Modifiers) -> Vec<Event> {
+    vec![Event::MouseWheel {
+        unit,
+        delta: egui::vec2(0.0, dy),
+        modifiers,
+    }]
+}
+/// Hover the focused pane so the wheel events belong to the terminal.
+fn hover_terminal(app: &mut App, ctx: &egui::Context) {
+    let pane = ui_rect(app.geometry().panes[0].1);
+    frame(
+        app,
+        ctx,
+        vec![Event::PointerMoved(pane.center())],
+        Modifiers::NONE,
+    );
+}
+
+#[test]
+fn apps_with_mouse_tracking_receive_sgr_wheel_reports_instead_of_arrows() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"stty -echo; printf '\\033[?1000h\\033[?1006h\\033[?1049h'; cat -v\r")
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions[&terminal].mode().is_ok_and(|mode| {
+            mode.contains(Mode::MOUSE_REPORT_CLICK)
+                && mode.contains(Mode::SGR_MOUSE)
+                && mode.contains(Mode::ALT_SCREEN)
+        })
+    });
+    hover_terminal(&mut app, &ctx);
+    // One Linux wheel notch (Line unit) is exactly one report, no dribble.
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, -1.0, Modifiers::NONE),
+        Modifiers::NONE,
+    );
+    // Wheel up with Ctrl: button 64 plus the Ctrl bit 16.
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, 1.0, Modifiers::CTRL),
+        Modifiers::CTRL,
+    );
+    // Shift+wheel bypasses reporting (xterm/alacritty convention): the local
+    // alt-screen arrow fallback runs and no new report is emitted.
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, -1.0, Modifiers::SHIFT),
+        Modifiers::SHIFT,
+    );
+    // The tty line discipline buffers input until a newline: flush cat -v.
+    app.sessions.get_mut(&terminal).unwrap().write(b"\r").unwrap();
+    until(&mut app, |app| {
+        let seen = text(&app.sessions[&terminal]);
+        seen.contains("^[[<65;") && seen.contains("^[[<80;") && seen.contains("^[OB")
+    });
+    let seen = text(&app.sessions[&terminal]);
+    assert_eq!(seen.matches("^[[<65;").count(), 1, "one notch must map to one report");
+    assert_eq!(seen.matches("^[[<").count(), 2, "only the two reported notches");
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn apps_without_sgr_mouse_mode_receive_legacy_x10_wheel_reports() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"stty -echo; printf '\\033[?1000h\\033[?1049h'; cat -v\r")
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions[&terminal].mode().is_ok_and(|mode| {
+            mode.contains(Mode::MOUSE_REPORT_CLICK) && mode.contains(Mode::ALT_SCREEN)
+        })
+    });
+    hover_terminal(&mut app, &ctx);
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, 1.0, Modifiers::NONE),
+        Modifiers::NONE,
+    );
+    app.sessions.get_mut(&terminal).unwrap().write(b"\r").unwrap();
+    until(&mut app, |app| text(&app.sessions[&terminal]).contains("^[[M"));
+    assert!(
+        !text(&app.sessions[&terminal]).contains("^[[<"),
+        "SGR must not be sent while the app did not request mode 1006"
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn alt_screen_apps_without_mouse_tracking_keep_receiving_arrow_scroll() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"stty -echo; printf '\\033[?1049h'; cat -v\r")
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions[&terminal]
+            .mode()
+            .is_ok_and(|mode| mode.contains(Mode::ALT_SCREEN))
+    });
+    hover_terminal(&mut app, &ctx);
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, -2.0, Modifiers::NONE),
+        Modifiers::NONE,
+    );
+    app.sessions.get_mut(&terminal).unwrap().write(b"\r").unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).matches("^[OB").count() >= 2
+    });
+    assert!(!text(&app.sessions[&terminal]).contains("^[[M"));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn wheel_notches_scroll_normal_screen_history_immediately() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"i=0; while [ $i -lt 80 ]; do i=$((i+1)); printf 'L%s\\n' $i; done\r")
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions[&terminal].scroll_state().unwrap().history > 0
+            && text(&app.sessions[&terminal]).contains("L80")
+    });
+    hover_terminal(&mut app, &ctx);
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, 3.0, Modifiers::NONE),
+        Modifiers::NONE,
+    );
+    // Line-unit events must scroll the same frame they arrive, not dribble.
+    let offset = app.sessions[&terminal].scroll_state().unwrap().offset;
+    assert!(offset >= 2, "one notch produced {offset} lines of history scroll");
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, -3.0, Modifiers::NONE),
+        Modifiers::NONE,
+    );
+    assert_eq!(app.sessions[&terminal].scroll_state().unwrap().offset, 0);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn shifted_punctuation_falls_back_to_the_physical_key_of_the_bound_position() {
     let (mut app, ctx, dir) = fixture();

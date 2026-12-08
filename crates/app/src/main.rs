@@ -1424,20 +1424,74 @@ impl App {
                     }
                 }
                 if response.hovered() || using_scrollbar {
-                    let delta = ui.input(|i| i.smooth_scroll_delta.y);
-                    if delta.abs() > 0.0 {
+                    // Read raw wheel events instead of egui's smoothed delta:
+                    // X11/Wayland mice report Line units, which egui dribbles
+                    // across many frames and can stall between repaints — the
+                    // "wheel click, not real scroll" feel on Linux.
+                    let wheel = ui.input(|i| {
+                        i.events
+                            .iter()
+                            .filter_map(|event| match event {
+                                egui::Event::MouseWheel {
+                                    unit,
+                                    delta,
+                                    modifiers,
+                                    ..
+                                } => Some((*unit, delta.y, *modifiers)),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    if wheel.iter().any(|(_, delta, _)| *delta != 0.0) {
+                        let mode = session.mode()?;
+                        // Convention (xterm/alacritty): Shift bypasses mouse
+                        // reporting, so the user can always scroll the buffer.
+                        let reporting = mode.intersects(
+                            Mode::MOUSE_REPORT_CLICK | Mode::MOUSE_MOTION | Mode::MOUSE_DRAG,
+                        );
+                        let rows = (area.height() / cell.y).floor().max(1.0) as usize;
+                        let pointer = ui.input(|i| i.pointer.interact_pos()).map(point);
+                        let fallback =
+                            session.snapshot().ok().and_then(|snapshot| snapshot.cursor);
+                        let (row, column) = pointer.or(fallback).unwrap_or((0, 0));
+                        let (report_row, report_column) = (row + 1, column + 1);
                         let remainder = self.scroll_remainder.entry(terminal_id).or_default();
-                        *remainder += delta * self.preferences.scroll_speed / cell.y;
-                        let lines = remainder.trunc() as i32;
-                        *remainder -= lines as f32;
-                        if lines != 0 {
-                            if session.mode()?.contains(Mode::ALT_SCREEN) {
-                                let sequence = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
-                                for _ in 0..lines.unsigned_abs().min(20) {
+                        for (unit, delta, modifiers) in wheel {
+                            if delta == 0.0 {
+                                continue;
+                            }
+                            // Shift forces the local path even while the app
+                            // requests reports, exactly like xterm/alacritty.
+                            let report = reporting && !modifiers.shift;
+                            let lines = match unit {
+                                egui::MouseWheelUnit::Line => delta,
+                                egui::MouseWheelUnit::Page => delta * rows as f32,
+                                egui::MouseWheelUnit::Point => delta / cell.y,
+                            } * self.preferences.scroll_speed;
+                            *remainder += lines;
+                            let steps = remainder.trunc() as i32;
+                            *remainder -= steps as f32;
+                            if steps == 0 {
+                                continue;
+                            }
+                            if report {
+                                for _ in 0..steps.abs().min(50) {
+                                    let sequence = input::wheel_report(
+                                        mode,
+                                        report_column,
+                                        report_row,
+                                        steps > 0,
+                                        modifiers,
+                                    );
+                                    session.write(&sequence)?;
+                                }
+                            } else if mode.contains(Mode::ALT_SCREEN) {
+                                let sequence = if steps > 0 { b"\x1bOA" } else { b"\x1bOB" };
+                                for _ in 0..steps.abs().min(20) {
                                     session.write(sequence)?;
                                 }
                             } else {
-                                session.scroll(lines)?;
+                                session.scroll(steps)?;
                             }
                         }
                     }
