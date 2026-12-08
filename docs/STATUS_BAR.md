@@ -10,19 +10,25 @@ quantities in GiB. The right-hand clock reads the computer's local time every se
 
 These are **system-wide**, not Kiterm-process metrics:
 
-- **CPU:** deltas of aggregate user/system/nice/idle Mach ticks, normalized to 0–100%
-  across all cores. The first usable CPU value requires two samples.
-- **GPU:** `IOAccelerator` → `PerformanceStatistics` → `Device Utilization %`,
-  read directly through IOKit/CoreFoundation. On multiple supported devices the
-  busiest is shown, not the sum. Drivers without the property, missing devices or
-  inaccessible counters show **—**, never a fabricated 0%.
-- **RAM:** physical internal pages minus purgeable pages, plus wired and compressor
-  pages, divided by physical memory. Reclaimable file cache and swap are not counted
-  as used RAM. This is not a memory-pressure or per-process-memory percentage.
+- **CPU:** macOS: deltas of aggregate user/system/nice/idle Mach ticks. Linux:
+  `/proc/stat` aggregate line, idle = idle + iowait, guest fields excluded from the
+  total because the kernel already counts them under user. Both normalized to
+  0–100% across all cores. The first usable CPU value requires two samples.
+- **GPU:** macOS: `IOAccelerator` → `PerformanceStatistics` → `Device Utilization %`,
+  read directly through IOKit/CoreFoundation. Linux: the busiest of
+  `/sys/class/drm/card*/device/gpu_busy_percent` (amdgpu), else NVML
+  `nvmlDeviceGetUtilizationRates` from `libnvidia-ml.so.1` via dlopen (proprietary
+  driver). Intel has no unprivileged utilization ABI, so it shows — like any missing
+  or inaccessible counter, never a fabricated 0%.
+- **RAM:** macOS: physical internal pages minus purgeable pages, plus wired and
+  compressor pages, divided by physical memory. Linux: `MemTotal − MemAvailable`
+  from `/proc/meminfo` (kernels without MemAvailable approximate with free +
+  buffers + cached + reclaimable slab). Reclaimable file cache and swap are not
+  counted as used RAM. This is not a memory-pressure or per-process-memory percentage.
 - **DISK:** capacity unavailable to the current user on the system filesystem `/`,
-  calculated from `statfs` total blocks and available blocks. Includes reserved/
-  snapshot/shared APFS space; it is **capacity, not read/write activity or speed**.
-  External workspace volumes are not selected automatically.
+  calculated from `statfs`/`statvfs` total blocks and available blocks. Includes
+  reserved/snapshot/APFS shared space; it is **capacity, not read/write activity or
+  speed**. External workspace volumes are not selected automatically.
 - **Clock:** local `chrono::Local` wall time, not a hardcoded offset/UTC or the PTY's
   timezone. It continues repainting even without workspaces or running shells.
 

@@ -18,9 +18,9 @@ pub fn status_footer(
         .frame(egui::Frame::NONE.fill(super::color(colors.header)))
         .show(ctx,|ui| {
             let rect=ui.max_rect();
-            ui.painter().line_segment([rect.left_top(),rect.right_top()],Stroke::new(1.0,super::color(colors.divider)));
+            ui.painter().line_segment([rect.left_top(),rect.right_top()],Stroke::new(1.0_f32,super::color(colors.divider)));
             let (left,right)=halves(rect);
-            ui.painter().line_segment([left.right_top(),left.right_bottom()],Stroke::new(1.0,super::color(colors.divider)));
+            ui.painter().line_segment([left.right_top(),left.right_bottom()],Stroke::new(1.0_f32,super::color(colors.divider)));
             let rect=left.shrink2(Vec2::new(8.0,2.0));
             let latest=history.last().filter(|s|s.is_fresh());
             let cpu=latest.and_then(|s|s.cpu_percent);
@@ -33,9 +33,21 @@ pub fn status_footer(
             let disk_history:Vec<_>=history.iter().map(|s|s.disk.and_then(Usage::percent)).collect();
             let metrics=[
                 ("CPU",cpu,&cpu_history,colors.ansi[4],"System CPU, all cores combined (0–100%). First reading needs two samples. — means waiting, unavailable or stale.".into()),
-                ("GPU",gpu,&gpu_history,colors.ansi[5],"Busiest GPU: driver-reported device utilization. — means no supported counter, no GPU, or a stale sample; it is not 0%.".into()),
-                ("RAM",memory.and_then(Usage::percent),&memory_history,colors.ansi[2],usage_label("Physical memory (apps, wired and compressor; excludes purgeable pages)",memory)),
-                ("DISK",disk.and_then(Usage::percent),&disk_history,colors.ansi[3],usage_label("System volume: capacity unavailable to the user (includes reservations/snapshots), not disk I/O",disk)),
+                ("GPU",gpu,&gpu_history,colors.ansi[5],if cfg!(target_os = "linux") {
+                    "Busiest GPU: amdgpu sysfs or NVML utilization. Intel and drivers without an unprivileged counter show —; it is not 0%.".into()
+                } else {
+                    "Busiest GPU: driver-reported device utilization. — means no supported counter, no GPU, or a stale sample; it is not 0%.".into()
+                }),
+                ("RAM",memory.and_then(Usage::percent),&memory_history,colors.ansi[2],usage_label(if cfg!(target_os = "linux") {
+                    "Physical memory in use: MemTotal minus MemAvailable (/proc/meminfo)"
+                } else {
+                    "Physical memory (apps, wired and compressor; excludes purgeable pages)"
+                },memory)),
+                ("DISK",disk.and_then(Usage::percent),&disk_history,colors.ansi[3],usage_label(if cfg!(target_os = "linux") {
+                    "Root filesystem: blocks not available to the user (statvfs /), includes reserved space; not disk I/O"
+                } else {
+                    "System volume: capacity unavailable to the user (includes reservations/snapshots), not disk I/O"
+                },disk)),
             ];
             let width=(rect.width()/4.0).max(0.0);
             for (index,(name,value,history,color,tooltip)) in metrics.into_iter().enumerate() {
@@ -342,7 +354,7 @@ fn draw_metric(
                 let x = chart.right() - (history.len() - 1 - index) as f32 / 59.0 * chart.width();
                 let point = Pos2::new(x, chart.bottom() - value / 100.0 * chart.height());
                 if let Some(previous) = previous {
-                    painter.line_segment([previous, point], Stroke::new(1.1, color));
+                    painter.line_segment([previous, point], Stroke::new(1.1_f32, color));
                 }
                 previous = Some(point);
             } else {
