@@ -104,6 +104,19 @@ struct Shortcut {
     alt: bool,
     action: Action,
 }
+impl Shortcut {
+    /// The modifier set that makes `dispatch` match this shortcut.
+    /// `command` mirrors the egui-winit mapping: primary key on each platform.
+    fn modifiers(&self) -> Modifiers {
+        Modifiers {
+            alt: self.alt,
+            ctrl: self.ctrl,
+            shift: self.shift,
+            mac_cmd: self.cmd,
+            command: self.cmd || self.ctrl,
+        }
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Dispatcher {
     shortcuts: Vec<Shortcut>,
@@ -112,45 +125,9 @@ impl Dispatcher {
     pub fn new(bindings: &[Binding]) -> Result<Self> {
         let mut shortcuts = Vec::new();
         for binding in bindings {
-            let mut shortcut = Shortcut {
-                key: Key::N,
-                cmd: false,
-                ctrl: false,
-                shift: false,
-                alt: false,
-                action: binding.action,
-            };
-            let mut key = None;
-            for part in binding.shortcut.split('+') {
-                match part {
-                    "Cmd" => shortcut.cmd = true,
-                    "Ctrl" => shortcut.ctrl = true,
-                    "Shift" => shortcut.shift = true,
-                    "Alt" | "Option" => shortcut.alt = true,
-                    "Left" => key = Some(Key::ArrowLeft),
-                    "Right" => key = Some(Key::ArrowRight),
-                    "Up" => key = Some(Key::ArrowUp),
-                    "Down" => key = Some(Key::ArrowDown),
-                    "[" => key = Some(Key::OpenBracket),
-                    "]" => key = Some(Key::CloseBracket),
-                    "Plus" => key = Some(Key::Plus),
-                    "=" => key = Some(Key::Equals),
-                    "-" => key = Some(Key::Minus),
-                    other => {
-                        key = Key::from_name(other)
-                            .or_else(|| Key::from_name(&other.to_ascii_uppercase()));
-                        if key.is_none() {
-                            bail!("Unknown shortcut key: {other}");
-                        }
-                    }
-                }
-            }
-            let Some(key) = key else {
-                bail!("Shortcut needs a key: {}", binding.shortcut);
-            };
-            shortcut.key = key;
+            let shortcut = parse_binding(binding)?;
             if shortcuts.iter().any(|s: &Shortcut| {
-                s.key == key
+                s.key == shortcut.key
                     && s.cmd == shortcut.cmd
                     && s.ctrl == shortcut.ctrl
                     && s.shift == shortcut.shift
@@ -179,6 +156,66 @@ impl Dispatcher {
             })
             .map(|s| s.action)
     }
+    /// Real key and modifier set that trigger `action` with these bindings.
+    /// Tests and platform-neutral UI hints must derive presses from the active
+    /// table instead of hardcoding macOS shapes.
+    pub fn binding_for(&self, action: Action) -> Option<(Key, Modifiers)> {
+        self.shortcuts
+            .iter()
+            .find(|s| s.action == action)
+            .map(|s| (s.key, s.modifiers()))
+    }
+}
+/// First binding in `bindings` that dispatches `action`, or None.
+pub fn binding_for(bindings: &[Binding], action: Action) -> Option<(Key, Modifiers)> {
+    Dispatcher::new(bindings).ok()?.binding_for(action)
+}
+fn parse_binding(binding: &Binding) -> Result<Shortcut> {
+    let mut shortcut = Shortcut {
+        key: Key::N,
+        cmd: false,
+        ctrl: false,
+        shift: false,
+        alt: false,
+        action: binding.action,
+    };
+    let mut key = None;
+    for part in binding.shortcut.split('+') {
+        match part {
+            "Cmd" => shortcut.cmd = true,
+            // ⌘ is physically the Super key; egui only surfaces it on macOS.
+            "Super" | "Meta" if cfg!(target_os = "macos") => shortcut.cmd = true,
+            "Super" | "Meta" => {
+                bail!(
+                    "Super/Meta is not delivered to applications on this platform: {}",
+                    binding.shortcut
+                )
+            }
+            "Ctrl" => shortcut.ctrl = true,
+            "Shift" => shortcut.shift = true,
+            "Alt" | "Option" => shortcut.alt = true,
+            "Left" => key = Some(Key::ArrowLeft),
+            "Right" => key = Some(Key::ArrowRight),
+            "Up" => key = Some(Key::ArrowUp),
+            "Down" => key = Some(Key::ArrowDown),
+            "[" => key = Some(Key::OpenBracket),
+            "]" => key = Some(Key::CloseBracket),
+            "Plus" => key = Some(Key::Plus),
+            "=" => key = Some(Key::Equals),
+            "-" => key = Some(Key::Minus),
+            other => {
+                key = Key::from_name(other).or_else(|| Key::from_name(&other.to_ascii_uppercase()));
+                if key.is_none() {
+                    bail!("Unknown shortcut key: {other}");
+                }
+            }
+        }
+    }
+    let Some(key) = key else {
+        bail!("Shortcut needs a key: {}", binding.shortcut);
+    };
+    shortcut.key = key;
+    Ok(shortcut)
 }
 /// Numeric workspace shortcuts enabled by exactly the modifiers currently held.
 /// Reuse the dispatcher so hints cannot disagree with custom bindings or tab shortcuts.
@@ -248,7 +285,19 @@ pub fn legacy_defaults() -> Vec<Binding> {
     }
     bindings
 }
+/// Built-in defaults for the platform Kiterm is running on.
+/// `Cmd` means physical ⌘; egui reports it (macOS) but never on Linux, where
+/// the Super key is not delivered to applications. Linux therefore ships its
+/// own table built from Ctrl/Shift/Alt groups that never swallow shell
+/// control characters (bare Ctrl+letter, Ctrl+Enter, Ctrl+[\\] are left free).
 pub fn defaults() -> Vec<Binding> {
+    if cfg!(target_os = "linux") {
+        linux_defaults()
+    } else {
+        macos_defaults()
+    }
+}
+pub fn macos_defaults() -> Vec<Binding> {
     use Action::*;
     let mut bindings = legacy_defaults();
     bindings.extend(
@@ -295,12 +344,84 @@ pub fn defaults() -> Vec<Binding> {
     }
     bindings
 }
+/// Linux primary group: ⌘-level actions → Ctrl+Shift, the shifted "second
+/// family" → Ctrl+Shift+Alt, navigation → Ctrl+Alt. Bare Ctrl+letter stays
+/// untouched so SIGINT/EOF/readline control keys keep reaching the shell.
+/// AltGr layouts generate text for Ctrl+Alt+printable keys; the app treats a
+/// text-producing Ctrl+Alt press as AltGr input instead of a shortcut.
+pub fn linux_defaults() -> Vec<Binding> {
+    use Action::*;
+    let mut bindings: Vec<_> = [
+        ("Ctrl+Shift+N", NewWorkspace),
+        ("Ctrl+Shift+Alt+W", CloseWorkspace),
+        ("Ctrl+Shift+Alt+R", RenameWorkspace),
+        ("Ctrl+Alt+B", ToggleSidebar),
+        ("Ctrl+Alt+]", NextWorkspace),
+        ("Ctrl+Alt+[", PreviousWorkspace),
+        ("Ctrl+Shift+Alt+N", NewWindow),
+        ("Ctrl+Shift+Alt+Q", CloseWindow),
+        ("Ctrl+Shift+Q", Quit),
+        ("Ctrl+Alt+F", ToggleFullscreen),
+        ("Ctrl+Shift+,", OpenSettings),
+        ("Ctrl+Shift+Alt+,", ReloadConfiguration),
+        ("Ctrl+Shift+T", NewTab),
+        ("Ctrl+Shift+W", CloseTab),
+        ("Ctrl+Tab", NextTab),
+        ("Ctrl+Shift+Tab", PreviousTab),
+        ("Ctrl+Shift+C", Copy),
+        ("Ctrl+Shift+V", Paste),
+        ("Ctrl+Shift+K", ClearScrollback),
+        ("Ctrl+Shift+F", Find),
+        ("Ctrl+Shift+G", ToggleGitPanel),
+        ("Ctrl+Shift+J", ToggleAiUsage),
+        ("Ctrl+Alt+E", EditWorkspaceDescription),
+        ("Ctrl+Shift+D", SplitRight),
+        ("Ctrl+Shift+Alt+D", SplitDown),
+        ("Ctrl+Alt+X", ClosePane),
+        ("Ctrl+Shift+Alt+T", ReopenLastClosed),
+        ("Ctrl+Alt+Left", FocusLeft),
+        ("Ctrl+Alt+Right", FocusRight),
+        ("Ctrl+Alt+Up", FocusUp),
+        ("Ctrl+Alt+Down", FocusDown),
+        ("Ctrl+Shift+Alt+Left", ResizePaneLeft),
+        ("Ctrl+Shift+Alt+Right", ResizePaneRight),
+        ("Ctrl+Shift+Alt+Up", ResizePaneUp),
+        ("Ctrl+Shift+Alt+Down", ResizePaneDown),
+        ("Ctrl+Shift+Alt+H", FlashFocusedPane),
+        ("Ctrl+Shift+Alt+Enter", ToggleSplitZoom),
+        ("Ctrl+Shift+Alt+=", EqualizeSplits),
+        ("Ctrl+Shift+Alt+Plus", EqualizeSplits),
+        ("Ctrl+Plus", IncreaseFont),
+        ("Ctrl+=", IncreaseFont),
+        ("Ctrl+Shift+Plus", IncreaseFont),
+        ("Ctrl+Shift+=", IncreaseFont),
+        ("Ctrl+-", DecreaseFont),
+        ("Ctrl+0", ResetFont),
+    ]
+    .into_iter()
+    .map(|(s, action)| Binding {
+        shortcut: s.into(),
+        action,
+    })
+    .collect();
+    for n in 1..=9 {
+        bindings.push(Binding {
+            shortcut: format!("Ctrl+Shift+{n}"),
+            action: SelectWorkspace(n),
+        });
+        bindings.push(Binding {
+            shortcut: format!("Ctrl+{n}"),
+            action: SelectTab(n),
+        });
+    }
+    bindings
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn dispatch_preserves_control_keys() {
-        let d = Dispatcher::new(&defaults()).unwrap();
+        let d = Dispatcher::new(&macos_defaults()).unwrap();
         assert_eq!(d.dispatch(Key::D, Modifiers::CTRL), Some(Action::ClosePane));
         assert_eq!(
             d.dispatch(
@@ -333,7 +454,7 @@ mod cmux_tests {
     use super::*;
     #[test]
     fn all_requested_defaults_dispatch_once_and_preserve_shell_controls() {
-        let defaults = defaults();
+        let defaults = macos_defaults();
         let d = Dispatcher::new(&defaults).unwrap();
         for binding in &defaults {
             let single = Dispatcher::new(std::slice::from_ref(binding)).unwrap();
@@ -442,7 +563,7 @@ mod ai_tests {
     use super::*;
     #[test]
     fn cmd_j_toggles_ai_without_claiming_normal_or_control_j() {
-        let d = Dispatcher::new(&defaults()).unwrap();
+        let d = Dispatcher::new(&macos_defaults()).unwrap();
         assert_eq!(
             d.dispatch(
                 Key::J,
@@ -476,7 +597,7 @@ mod ai_tests {
     }
     #[test]
     fn cmd_g_toggles_git_panel_without_claiming_normal_or_control_g() {
-        let d = Dispatcher::new(&defaults()).unwrap();
+        let d = Dispatcher::new(&macos_defaults()).unwrap();
         assert_eq!(
             d.dispatch(
                 Key::G,
@@ -587,14 +708,14 @@ mod workspace_hint_tests {
             ..Modifiers::NONE
         };
         let expected = (1..=9).map(|n| (n, n.to_string())).collect::<Vec<_>>();
-        assert_eq!(held_workspace_hints(&defaults(), cmd), expected);
+        assert_eq!(held_workspace_hints(&macos_defaults(), cmd), expected);
         for modifiers in [
             Modifiers::NONE,
             Modifiers::ALT,
             Modifiers::CTRL,
             Modifiers { shift: true, ..cmd },
         ] {
-            assert!(held_workspace_hints(&defaults(), modifiers).is_empty());
+            assert!(held_workspace_hints(&macos_defaults(), modifiers).is_empty());
         }
     }
     #[test]
@@ -656,7 +777,7 @@ mod find_tests {
             command: true,
             ..Modifiers::NONE
         };
-        let dispatcher = Dispatcher::new(&defaults()).unwrap();
+        let dispatcher = Dispatcher::new(&macos_defaults()).unwrap();
         assert_eq!(dispatcher.dispatch(Key::F, cmd), Some(Action::Find));
         assert_eq!(dispatcher.dispatch(Key::F, Modifiers::CTRL), None);
         let dispatcher = Dispatcher::new(&[Binding {
@@ -669,5 +790,198 @@ mod find_tests {
             Some(Action::Find)
         );
         assert_eq!(dispatcher.dispatch(Key::F, cmd), None);
+    }
+}
+
+#[cfg(test)]
+mod linux_tests {
+    use super::*;
+    fn mods(ctrl: bool, shift: bool, alt: bool) -> Modifiers {
+        Modifiers {
+            ctrl,
+            shift,
+            alt,
+            command: ctrl,
+            ..Modifiers::NONE
+        }
+    }
+    fn letters() -> [Key; 26] {
+        [
+            Key::A,
+            Key::B,
+            Key::C,
+            Key::D,
+            Key::E,
+            Key::F,
+            Key::G,
+            Key::H,
+            Key::I,
+            Key::J,
+            Key::K,
+            Key::L,
+            Key::M,
+            Key::N,
+            Key::O,
+            Key::P,
+            Key::Q,
+            Key::R,
+            Key::S,
+            Key::T,
+            Key::U,
+            Key::V,
+            Key::W,
+            Key::X,
+            Key::Y,
+            Key::Z,
+        ]
+    }
+    #[test]
+    fn every_linux_default_dispatches_with_real_modifiers_and_no_command_key() {
+        let bindings = linux_defaults();
+        assert!(
+            bindings.iter().all(|b| !b.shortcut.contains("Cmd")),
+            "Linux defaults must not reference the physically absent Cmd key"
+        );
+        let d = Dispatcher::new(&bindings).unwrap();
+        for binding in &bindings {
+            let single = Dispatcher::new(std::slice::from_ref(binding)).unwrap();
+            let s = &single.shortcuts[0];
+            assert!(!s.cmd);
+            assert!(!s.modifiers().mac_cmd);
+            assert_eq!(
+                d.dispatch(s.key, s.modifiers()),
+                Some(binding.action),
+                "{}",
+                binding.shortcut
+            );
+        }
+    }
+    #[test]
+    fn linux_defaults_never_claim_shell_control_sequences() {
+        let d = Dispatcher::new(&linux_defaults()).unwrap();
+        for key in letters() {
+            assert_eq!(d.dispatch(key, mods(true, false, false)), None, "{key:?}");
+            assert_eq!(d.dispatch(key, mods(false, false, true)), None, "{key:?}");
+            assert_eq!(d.dispatch(key, Modifiers::NONE), None, "{key:?}");
+        }
+        // Enter, Escape, bare Tab and Shift must keep reaching terminal apps.
+        assert_eq!(d.dispatch(Key::Enter, Modifiers::NONE), None);
+        assert_eq!(d.dispatch(Key::Enter, mods(true, false, false)), None);
+        assert_eq!(d.dispatch(Key::Enter, mods(true, true, false)), None);
+        assert_eq!(d.dispatch(Key::Escape, Modifiers::NONE), None);
+        assert_eq!(d.dispatch(Key::Tab, Modifiers::NONE), None);
+        assert_eq!(d.dispatch(Key::Space, Modifiers::NONE), None);
+        // Ctrl+Comma emits form feed; only the shifted form is bound.
+        assert_eq!(d.dispatch(Key::Comma, mods(true, false, false)), None);
+        assert_eq!(d.dispatch(Key::Period, mods(true, false, false)), None);
+        assert_eq!(d.dispatch(Key::Backslash, mods(true, false, false)), None);
+        assert_eq!(d.dispatch(Key::OpenBracket, mods(true, false, false)), None);
+        assert_eq!(
+            d.dispatch(Key::CloseBracket, mods(true, false, false)),
+            None
+        );
+    }
+    #[test]
+    fn core_actions_have_expected_linux_bindings() {
+        let d = Dispatcher::new(&linux_defaults()).unwrap();
+        for (key, modifiers, action) in [
+            (Key::T, mods(true, true, false), Action::NewTab),
+            (Key::W, mods(true, true, false), Action::CloseTab),
+            (Key::C, mods(true, true, false), Action::Copy),
+            (Key::V, mods(true, true, false), Action::Paste),
+            (Key::F, mods(true, true, false), Action::Find),
+            (Key::D, mods(true, true, false), Action::SplitRight),
+            (Key::D, mods(true, true, true), Action::SplitDown),
+            (Key::X, mods(true, false, true), Action::ClosePane),
+            (Key::ArrowLeft, mods(true, false, true), Action::FocusLeft),
+            (
+                Key::ArrowLeft,
+                mods(true, true, true),
+                Action::ResizePaneLeft,
+            ),
+            (
+                Key::Num1,
+                mods(true, true, false),
+                Action::SelectWorkspace(1),
+            ),
+            (Key::Num1, mods(true, false, false), Action::SelectTab(1)),
+            (Key::Num0, mods(true, false, false), Action::ResetFont),
+            (Key::Equals, mods(true, false, false), Action::IncreaseFont),
+            (Key::Minus, mods(true, false, false), Action::DecreaseFont),
+            (Key::Comma, mods(true, true, false), Action::OpenSettings),
+            (
+                Key::Comma,
+                mods(true, true, true),
+                Action::ReloadConfiguration,
+            ),
+            (Key::Q, mods(true, true, false), Action::Quit),
+            (Key::Q, mods(true, true, true), Action::CloseWindow),
+            (Key::Tab, mods(true, false, false), Action::NextTab),
+            (Key::Tab, mods(true, true, false), Action::PreviousTab),
+        ] {
+            assert_eq!(d.dispatch(key, modifiers), Some(action), "{key:?}");
+        }
+    }
+    #[test]
+    fn workspace_hints_work_with_the_linux_primary_group() {
+        let primary = mods(true, true, false);
+        let expected = (1..=9).map(|n| (n, n.to_string())).collect::<Vec<_>>();
+        assert_eq!(held_workspace_hints(&linux_defaults(), primary), expected);
+        for modifiers in [
+            Modifiers::NONE,
+            Modifiers::CTRL,
+            Modifiers::ALT,
+            mods(true, false, true),
+        ] {
+            assert!(held_workspace_hints(&linux_defaults(), modifiers).is_empty());
+        }
+    }
+    #[test]
+    fn binding_for_reports_the_press_that_triggers_each_action() {
+        let (key, m) = binding_for(&linux_defaults(), Action::Quit).unwrap();
+        assert_eq!(key, Key::Q);
+        assert_eq!(m, mods(true, true, false));
+        let (key, m) = binding_for(&macos_defaults(), Action::Quit).unwrap();
+        assert_eq!(key, Key::Q);
+        assert!(m.mac_cmd && !m.ctrl && m.command);
+        assert_eq!(binding_for(&[], Action::Quit), None);
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn super_is_a_cmd_alias_on_macos() {
+        let dispatcher = Dispatcher::new(&[Binding {
+            shortcut: "Super+1".into(),
+            action: Action::SelectTab(1),
+        }])
+        .unwrap();
+        assert_eq!(
+            dispatcher.dispatch(
+                Key::Num1,
+                Modifiers {
+                    mac_cmd: true,
+                    command: true,
+                    ..Modifiers::NONE
+                }
+            ),
+            Some(Action::SelectTab(1))
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn super_bindings_are_rejected_where_the_key_is_undeliverable() {
+        assert!(Dispatcher::new(&[Binding {
+            shortcut: "Super+1".into(),
+            action: Action::SelectTab(1),
+        }])
+        .is_err());
+    }
+    #[test]
+    fn platform_defaults_select_the_working_table() {
+        let expected: Vec<Binding> = if cfg!(target_os = "linux") {
+            linux_defaults()
+        } else {
+            macos_defaults()
+        };
+        assert_eq!(defaults(), expected);
     }
 }

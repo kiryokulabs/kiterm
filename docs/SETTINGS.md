@@ -1,7 +1,8 @@
 # Graphical settings
 
 Open **Kiterm → Settings…** in the macOS system menu, or use the configured
-OpenSettings shortcut (Cmd+, by default). All sections operate on a staged draft.
+OpenSettings shortcut (Cmd+, on macOS, Ctrl+Shift+, on Linux by default). All
+sections operate on a staged draft.
 **Save and apply** validates, atomically replaces `~/.config/kiterm/config.toml`,
 and updates every open window without restarting PTYs. **Cancel** discards unsaved
 changes; **Reset defaults** stages defaults, it does not save immediately.

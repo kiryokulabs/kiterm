@@ -118,6 +118,17 @@ impl Config {
     /// Upgrade only the exact old shipped defaults, never user-customized bindings.
     /// Explicit TOML bindings still replace the entire list.
     pub fn upgrade_legacy_defaults(&mut self) {
+        // macOS tables saved before Linux support are frozen in state and can
+        // never dispatch there (⌘ is not delivered to apps on Linux): adopt the
+        // Linux defaults, but only when the list is still byte-for-byte a
+        // shipped macOS default set, never a customized one.
+        if cfg!(target_os = "linux")
+            && (self.keybindings == kiterm_keybindings::macos_defaults()
+                || self.keybindings == kiterm_keybindings::legacy_defaults())
+        {
+            self.keybindings = kiterm_keybindings::linux_defaults();
+            return;
+        }
         let defaults = kiterm_keybindings::defaults();
         let mut before_find = defaults.clone();
         before_find.retain(|binding| binding.action != kiterm_keybindings::Action::Find);
@@ -388,6 +399,30 @@ mod migration_tests {
         c.keybindings = kiterm_keybindings::defaults();
         c.keybindings.pop();
         let custom = c.keybindings.clone();
+        c.upgrade_legacy_defaults();
+        assert_eq!(c.keybindings, custom);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn frozen_macos_default_tables_become_linux_defaults() {
+        for frozen in [
+            kiterm_keybindings::macos_defaults(),
+            kiterm_keybindings::legacy_defaults(),
+        ] {
+            let mut c = Config {
+                keybindings: frozen,
+                ..Config::default()
+            };
+            c.upgrade_legacy_defaults();
+            assert_eq!(c.keybindings, kiterm_keybindings::linux_defaults());
+        }
+        // Even one customized entry keeps the whole user table untouched.
+        let mut custom = kiterm_keybindings::macos_defaults();
+        custom[0].shortcut = "Cmd+Shift+Space".into();
+        let mut c = Config {
+            keybindings: custom.clone(),
+            ..Config::default()
+        };
         c.upgrade_legacy_defaults();
         assert_eq!(c.keybindings, custom);
     }
