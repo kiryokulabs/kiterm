@@ -58,7 +58,7 @@ pub fn chrome(
                         top: 0,
                         bottom: 8,
                     })
-                    .stroke(egui::Stroke::new(1.0, color(colors.divider))),
+                    .stroke(egui::Stroke::new(1.0_f32, color(colors.divider))),
             )
             .show(ctx, |ui| {
                 ui.style_mut().override_font_id =
@@ -201,7 +201,7 @@ pub fn chrome(
                                 let y = if after { row.bottom() } else { row.top() };
                                 ui.painter().line_segment(
                                     [egui::pos2(row.left(), y), egui::pos2(row.right(), y)],
-                                    egui::Stroke::new(2.0, color(colors.accent)),
+                                    egui::Stroke::new(2.0_f32, color(colors.accent)),
                                 );
                                 if response.dnd_release_payload::<Uuid>().is_some() {
                                     commands.push(Command::MoveWorkspace {
@@ -322,7 +322,7 @@ pub fn chrome(
                                 egui::vec2(12.0, 9.0),
                             );
                             let stroke = egui::Stroke::new(
-                                1.0,
+                                1.0_f32,
                                 color(if active {
                                     colors.foreground
                                 } else {
@@ -373,7 +373,7 @@ pub fn chrome(
             .vline(
                 panel.response.rect.right() - 0.5,
                 panel.response.rect.y_range(),
-                egui::Stroke::new(1.0, color(colors.divider)),
+                egui::Stroke::new(1.0_f32, color(colors.divider)),
             );
     }
     commands
@@ -399,7 +399,7 @@ fn sidebar_control(
     } else {
         colors.muted
     });
-    let stroke = egui::Stroke::new(1.0, tint);
+    let stroke = egui::Stroke::new(1.0_f32, tint);
     if matches!(action, Action::ToggleAiUsage | Action::ToggleGitPanel) {
         let icon = egui::Rect::from_center_size(area.center(), egui::vec2(14.0, 14.0));
         if action == Action::ToggleAiUsage {
@@ -463,7 +463,7 @@ pub fn pane_header(
     ui.painter().rect_filled(rect, 0.0, *background);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        egui::Stroke::new(1.0, color(colors.divider)),
+        egui::Stroke::new(1.0_f32, color(colors.divider)),
     );
     if enabled
         && ui
@@ -518,7 +518,7 @@ pub fn pane_header(
                             ui.visuals().widgets.hovered.bg_fill,
                         );
                     }
-                    let stroke = egui::Stroke::new(1.0, tint);
+                    let stroke = egui::Stroke::new(1.0_f32, tint);
                     painter.rect_stroke(icon, 1.0, stroke, egui::StrokeKind::Inside);
                     match action {
                         Action::SplitRight => {
@@ -630,7 +630,7 @@ pub fn pane_header(
                             {
                                 // The rail already owns this boundary. Keep the other tab edges.
                                 let border = button.response.rect.shrink(1.0);
-                                let stroke = egui::Stroke::new(1.0, color(colors.divider));
+                                let stroke = egui::Stroke::new(1.0_f32, color(colors.divider));
                                 ui.painter().line_segment(
                                     [egui::pos2(rect.left(), border.top()), border.right_top()],
                                     stroke,
@@ -650,7 +650,7 @@ pub fn pane_header(
                                 ui.painter().rect_stroke(
                                     button.response.rect.shrink(0.5),
                                     1.0,
-                                    egui::Stroke::new(1.0, color(colors.divider)),
+                                    egui::Stroke::new(1.0_f32, color(colors.divider)),
                                     egui::StrokeKind::Inside,
                                 );
                             }
@@ -661,7 +661,7 @@ pub fn pane_header(
                                             button.response.rect.left_top() + egui::vec2(0.0, 1.0),
                                             button.response.rect.right_top() + egui::vec2(0.0, 1.0),
                                         ],
-                                        egui::Stroke::new(2.0, *tint),
+                                        egui::Stroke::new(2.0_f32, *tint),
                                     );
                                 }
                             }
@@ -677,7 +677,7 @@ pub fn pane_header(
                                 let point = |x, y| {
                                     icon.min + egui::vec2(icon.width() * x, icon.height() * y)
                                 };
-                                let stroke = egui::Stroke::new(1.0, tint);
+                                let stroke = egui::Stroke::new(1.0_f32, tint);
                                 painter.rect_stroke(icon, 1.0, stroke, egui::StrokeKind::Inside);
                                 painter.add(egui::Shape::line(
                                     vec![point(0.2, 0.3), point(0.4, 0.5), point(0.2, 0.7)],
@@ -1265,11 +1265,14 @@ mod toast_tests {
         }
         let last = manager.workspaces.last().unwrap().id;
         let mut config = Config::default();
-        let cmd = egui::Modifiers {
-            mac_cmd: true,
-            command: true,
-            ..egui::Modifiers::NONE
-        };
+        // Derive the workspace-hint modifiers from the platform's own table:
+        // ⌘ on macOS, Ctrl+Shift on Linux. Hardcoding one shape breaks the other.
+        let cmd = kiterm_keybindings::binding_for(
+            &config.keybindings,
+            kiterm_keybindings::Action::SelectWorkspace(1),
+        )
+        .expect("defaults bind workspace selection")
+        .1;
         assert!(badges(&render(
             &ctx,
             &manager,

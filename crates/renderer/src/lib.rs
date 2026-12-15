@@ -145,7 +145,7 @@ pub fn paint(ui: &Ui, rect: Rect, cell: Vec2, snapshot: &Snapshot, style: &Paint
                 }),
             );
         }
-        let stroke = Stroke::new(1.0, color(c.foreground));
+        let stroke = Stroke::new(1.0_f32, color(c.foreground));
         if c.underline {
             painter.line_segment(
                 [

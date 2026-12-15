@@ -53,7 +53,7 @@ pub fn git_panel(
             egui::Frame::NONE
                 .fill(super::color(colors.header))
                 .inner_margin(12.0)
-                .stroke(Stroke::new(1.0, super::color(colors.divider))),
+                .stroke(Stroke::new(1.0_f32, super::color(colors.divider))),
         )
         .show(ctx, |ui| {
             ui.style_mut().override_font_id = Some(FontId::proportional(11.5));
@@ -505,7 +505,7 @@ fn status_cards(
     for (title, status, progress, fill, bar_text) in cards {
         egui::Frame::NONE
             .inner_margin(8.0)
-            .stroke(Stroke::new(1.0, super::color(colors.divider)))
+            .stroke(Stroke::new(1.0_f32, super::color(colors.divider)))
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(190.0);
@@ -713,7 +713,7 @@ fn daily_chart(
     }
     ui.painter().line_segment(
         [area.left_bottom(), area.right_bottom()],
-        Stroke::new(1.0, super::color(colors.divider)),
+        Stroke::new(1.0_f32, super::color(colors.divider)),
     );
 }
 

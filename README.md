@@ -1,19 +1,22 @@
 # Kiterm
 
-Native Rust workspace-oriented terminal for macOS. Uses a real PTY and
+Native Rust workspace-oriented terminal for macOS and Linux. Uses a real PTY and
 `alacritty_terminal`, painted by egui over wgpu in a winit window. No browser,
 webview, external terminal UI, Swift, Electron, Tauri, Docker, or async runtime.
 
 **Pane-tab update:** every pane has its own path header and terminal tabs. Cmd+T
 opens a terminal in the focused pane; there is no global terminal tab bar or pane
-focus outline. Workspace tests (111), strict Clippy, checks and release build pass
-on macOS. See [pane-tab behavior and migration](docs/PANE_TABS.md); native visual
-acceptance still requires a local desktop check.
+focus outline. Workspace tests, strict Clippy, checks and release build pass on
+macOS and Linux (203 tests green on Linux x86-64). See [pane-tab
+behavior and migration](docs/PANE_TABS.md); native visual acceptance still
+requires a local desktop check.
 
 ## Build and run
 
-Requirements: macOS desktop session, Rust 1.89+ and Xcode Command Line Tools,
-Internet access for the initial Cargo dependency download, a Metal-capable GPU.
+Requirements: macOS or Linux (X11/Wayland) desktop session, Rust 1.89+; on macOS
+Xcode Command Line Tools; on Linux a C toolchain, `pkg-config` and X11/Wayland
+client development libraries for the windowing backend. Internet access for the
+initial Cargo dependency download, a Metal- (macOS) or Vulkan/GLES-capable (Linux) GPU.
 
 ```sh
 cargo build --workspace
@@ -45,12 +48,54 @@ macOS) in your home directory. A shell path, not a command line, is expected.
 - **⌥⌘E**: edit workspace description.
 - **⌘,** / **⌘⇧,**: settings TOML editor / reload configuration.
 - **⌘⇧N**, **⌃⌘W**, **⌃⌘F**, **⌘Q**: new window, close window, fullscreen, quit.
-- Drag terminal text to select; **⌘C** copies, **⌘V** pastes.
+- Drag terminal text to select; **⌘C** copies, **⌘V** pastes. **Right-click** a
+  terminal opens Copy / Paste and the pane split actions (on macOS, two-finger or
+  Control+click).
 - **⌘K** clears saved scrollback, not the visible screen.
 - **⌘+**, **⌘=**, **⌘-**, **⌘0** adjust/reset terminal font size.
-- Scroll wheel/trackpad scrolls history; alternate-screen scroll sends arrows.
+- Scroll wheel/trackpad scrolls history. TUI apps that request mouse tracking
+  (modes 1000/1002/1003, e.g. opencode, vim with `mouse=a`) receive real X10/SGR
+  wheel reports at the hovered cell; Shift+wheel always scrolls the local buffer.
+  Other alternate-screen apps get arrow-key scrolling.
 - Ctrl+C, Ctrl+Z and other unbound terminal control keys go to the PTY.
   Ctrl+D is reserved for pane closing instead of shell EOF.
+
+### Default shortcuts on Linux
+
+On Linux ⌘ (Super) is not delivered to applications by egui and most bare Ctrl
+combinations belong to the shell, so the shipped defaults use two other groups:
+the ⌘-level actions move to **Ctrl+Shift**, their shifted variants to
+**Ctrl+Shift+Alt**, and navigation/pane motion to **Ctrl+Alt** (resizes add
+Shift). Copy and paste follow the familiar keys: **Ctrl+C copies when text is
+selected and sends SIGINT otherwise**, and **Ctrl+V pastes**; the explicit
+**Ctrl+Shift+C / V** shortcuts do the same without ambiguity. Every other bare
+Ctrl key (Ctrl+D, Ctrl+Z, Ctrl+A…) keeps reaching the PTY.
+
+- **Ctrl+Shift+N**: new workspace · **Ctrl+Shift+Alt+R**: rename · **Ctrl+Shift+Alt+W**: close workspace (confirmed).
+- **Ctrl+Shift+1…9**: select workspace · **Ctrl+Alt+[ / ]**: previous/next workspace.
+- **Ctrl+Shift+D** / **Ctrl+Shift+Alt+D**: split right / down · **Ctrl+Alt+arrows**: pane focus ·
+  **Ctrl+Shift+Alt+arrows**: resize divider · **Ctrl+Shift+Alt+H**: flash · **Ctrl+Shift+Alt+Enter**: zoom · **Ctrl+Shift+Alt+=**: equalize.
+- **Ctrl+Alt+X** or **Ctrl+Shift+W**: close pane/tab · **Ctrl+Shift+Alt+T**: reopen last closed.
+- **Ctrl+Shift+T**: new tab · **Ctrl+Shift+[ / ]**, **Ctrl+Tab / Ctrl+Shift+Tab**: previous/next terminal · **Ctrl+1…9**: select tab.
+- **Ctrl+Alt+B**: sidebar · **Ctrl+Alt+E**: edit description · **Ctrl+Shift+Alt+N** / **Ctrl+Shift+Alt+Q**: new/close window ·
+  **Ctrl+Alt+F**: fullscreen · **Ctrl+Shift+Q**: quit.
+- **Ctrl+C / Ctrl+V** or **Ctrl+Shift+C / V**: copy / paste · **Ctrl+Shift+K**: clear scrollback · **Ctrl+Shift+F**: find ·
+  **Ctrl+Shift+G**: git panel · **Ctrl+Shift+J**: AI usage.
+- **Ctrl+Shift+,**: settings · **Ctrl+Shift+Alt+,**: reload configuration.
+- **Ctrl+= / +**, **Ctrl+-**, **Ctrl+0**: font size up/down/reset.
+
+**Right-click** inside a terminal opens the pane context menu: Copy, Paste,
+split right/down, equalize splits, pane zoom and (multi-pane) close pane.
+
+Mouse wheels and trackpads scroll without the "one notch, several dribbling
+frames" feel: raw wheel events are consumed directly per frame (one Line-unit
+notch = exactly that many reported lines or scrollback steps), independent of
+repaint scheduling.
+
+`Cmd` remains a valid token in custom bindings but only fires on macOS; `Super`
+is rejected on other platforms at config load. On layouts where AltGr reports as
+Ctrl+Alt, a press that produces text is treated as text input, so AltGr chords
+do not fire the Ctrl+Alt defaults.
 
 The core split/tab/workspace actions have headless event and real-PTY tests;
 actual native modifier handling and window controls still require local testing.
@@ -65,8 +110,10 @@ with compact display on narrow windows. The left half is metrics; the right half
 shows battery/power, interface traffic, connection type, local IP and region/date/time. Public IP is hidden when unavailable;
 OS region is not physical location. GPU statistics depend on driver support; missing
 counters show — rather than 0%. Sampling is shared across windows and runs outside
-the UI thread. Battery/network readers support macOS and Linux; CPU/GPU/RAM/disk
-collectors remain macOS-only. Linux hardware execution has not been verified here. [Details](docs/STATUS_BAR.md).
+the UI thread. macOS reads Mach/VM/IOKit counters. Linux reads /proc/stat,
+/proc/meminfo, statvfs and sysfs power/net counters without commands or privileges;
+GPU utilization covers amdgpu (sysfs) and NVIDIA (NVML via dlopen) — Intel has no
+unprivileged counter and honestly shows —. [Details](docs/STATUS_BAR.md).
 
 ## Configuration and state
 
@@ -137,7 +184,9 @@ interactive programs. Do not run these tests as root.
 Follow the [manual acceptance checklist](docs/VALIDATION.md) as well: headless
 PTY tests cannot prove native input or GPU rendering works.
 
-## Optional local .app bundle
+## Desktop installation
+
+macOS — an `.app` bundle next to the build tree, openable/launch-at-login like any app:
 
 ```sh
 ./scripts/bundle-macos.sh
@@ -145,8 +194,22 @@ open target/Kiterm.app
 ```
 
 The script builds release, assembles a local bundle and ad-hoc signs it. It does
-not require the App Store, a paid developer account, or notarization. It must be
-run on macOS; no bundle has been produced yet in the restricted environment.
+not require the App Store, a paid developer account, or notarization.
+
+Linux — install the binary plus a menu entry (XDG), then start Kiterm from the
+applications menu, panel/dock favorites or by typing `kiterm` in any shell —
+never again through cargo:
+
+```sh
+./scripts/install-linux.sh          # user install: ~/.local/bin + ~/.local/share
+./scripts/install-linux.sh --system # or /usr/local via sudo
+```
+
+The script builds release, installs `kiterm` into `$PATH`, drops
+`kiterm.desktop` and a hicolor PNG icon set (generated from the centered
+1024 master, so it never depends on font rendering; `StartupWMClass=kiterm-app`)
+into the applications dir and refreshes the desktop/icon caches. Re-run it after
+every code change to update the installed copy.
 
 ## Scope and limitations
 
@@ -160,9 +223,11 @@ run on macOS; no bundle has been produced yet in the restricted environment.
   no bold/italic face selection. Unicode width/combining state comes from Alacritty; visible glyphs
   use an embedded Nerd Font fallback. Other glyphs depend on installed fonts;
   complex-script cell shaping is not verified.
-- macOS is the initial target. Linux X11/Wayland windowing features are enabled,
-  but Linux builds and its clipboard/control-key behavior are not tested. Live
-  working-directory lookup is macOS-only; denied/unsupported lookups retain the
+- macOS and Linux are supported targets with platform-specific default shortcut
+  tables (see above). The full headless suite (event dispatch, real PTYs) runs on
+  both; live X11/Wayland window behavior, hardware layouts and clipboard remain
+  manual checks. Live working-directory lookup works on macOS (`proc_pidinfo`)
+  and Linux (`/proc/<pid>/cwd`); denied/unsupported lookups retain the
   last-known terminal directory.
 - OSC 52 remote clipboard access is intentionally disabled.
 - No process or terminal-buffer restoration across restarts, no external config-file watcher (explicit reload is supported),

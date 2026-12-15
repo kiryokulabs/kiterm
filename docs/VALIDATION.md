@@ -241,3 +241,32 @@ claims macOS 12 minimum; that version and Intel/Linux compatibility are unverifi
   remain unverified here. See AI_USAGE.md for the local desktop checklist.
 - Current user TOML has an explicit customized shortcut list without Cmd+J.
   It was not modified; add toggle_ai_usage in Settings → Shortcuts or TOML.
+
+### Linux clipboard, context menu and scroll — 2026-12-08
+
+- Copy/paste now follows Linux terminal conventions and egui-winit's event
+  rewriting: Ctrl+C copies a live selection and otherwise writes SIGINT, Ctrl+V
+  pastes the delivered clipboard text, and explicit Ctrl+Shift+C/V keep working.
+  Selection is invalidated by typing, pasting or a plain left click.
+- Right-click opens the pane context menu (egui 0.32 popups require a click
+  sense; the previous hover-only id never responded on any platform) with
+  Copy/Paste and the pane actions; headless test opens and closes it via
+  synthesized pointer events.
+- Wheel scrolling reads raw MouseWheel events per frame instead of egui's
+  smoothed delta: X11/Wayland Line-unit notches previously dribbled across
+  frames that were not always repainted, the "wheel click, not real scroll"
+  feel. TUI apps that enable mouse tracking (1000/1002/1003 + 1006) now receive
+  X10/SGR wheel reports at the hovered cell — this is what opencode, codex,
+  claude code and similar tools require for real scrolling. Shift+wheel falls
+  back to local scrolling; non-reporting alternate-screen apps keep arrows.
+- Offline suite: 78 app tests (real PTYs) pass on Linux x86-64; strict Clippy
+  and release build are green. Native wheel feel, trackpad momentum,
+  Wayland/X11 clipboard services and mouse-heavy TUIs (opencode, vim mouse=a)
+  still require the local desktop pass below:
+  1. In `opencode`/`codex`: wheel scrolls the transcript smoothly per notch.
+  2. In `vim -Nu NONE -n -i NONE` without `mouse=a`: wheel sends arrow motion;
+     with `:set mouse=a` clicks/wheel are handled by vim itself.
+  3. `less`: wheel scrolls; Shift+wheel in mouse-reporting apps scrolls buffer.
+  4. Drag-select, Ctrl+C copies, plain click clears highlight, Ctrl+C
+     interrupts again; Ctrl+V pastes including multiline into `cat`.
+  5. Right-click menu: Copy/Paste work and Split/Zoom actions apply to the pane.

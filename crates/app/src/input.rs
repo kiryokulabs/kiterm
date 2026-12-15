@@ -62,6 +62,36 @@ impl super::App {
     }
 }
 
+/// X10/SGR wheel-press report for a terminal application that enabled mouse
+/// tracking (modes 1000/1002/1003, plus 1006 for SGR). Coordinates are the
+/// 1-based cell under the pointer; `up` follows egui's convention that a
+/// positive scroll delta reveals content above, i.e. wheel-up (button 64).
+pub fn wheel_report(mode: Mode, column: usize, row: usize, up: bool, m: Modifiers) -> Vec<u8> {
+    let mut button = if up { 64 } else { 65 };
+    if m.shift {
+        button += 4;
+    }
+    if m.alt {
+        button += 8;
+    }
+    if m.ctrl {
+        button += 16;
+    }
+    if mode.contains(Mode::SGR_MOUSE) {
+        format!("\x1b[<{button};{column};{row}M").into_bytes()
+    } else {
+        // Legacy X10: three +32-offset bytes; coordinates saturate at 255.
+        vec![
+            0x1b,
+            b'[',
+            b'M',
+            (button + 32) as u8,
+            (column + 32).min(255) as u8,
+            (row + 32).min(255) as u8,
+        ]
+    }
+}
+
 pub fn encode(key: Key, m: Modifiers, mode: Mode) -> Option<Vec<u8>> {
     if m.mac_cmd {
         return None;
@@ -163,6 +193,25 @@ pub fn encode(key: Key, m: Modifiers, mode: Mode) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_reports_follow_sgr_and_legacy_x10_encodings() {
+        let sgr = wheel_report(Mode::SGR_MOUSE, 3, 5, false, Modifiers::NONE);
+        assert_eq!(String::from_utf8(sgr).unwrap(), "\x1b[<65;3;5M");
+        let ctrl_up = wheel_report(
+            Mode::SGR_MOUSE | Mode::MOUSE_REPORT_CLICK,
+            1,
+            1,
+            true,
+            Modifiers::CTRL,
+        );
+        assert_eq!(String::from_utf8(ctrl_up).unwrap(), "\x1b[<80;1;1M");
+        let legacy = wheel_report(Mode::MOUSE_REPORT_CLICK, 3, 5, true, Modifiers::NONE);
+        assert_eq!(legacy, vec![0x1b, b'[', b'M', 64 + 32, 3 + 32, 5 + 32]);
+        let clamped = wheel_report(Mode::MOUSE_REPORT_CLICK, 300, 400, false, Modifiers::NONE);
+        assert_eq!(&clamped[3..], &[65 + 32, 255, 255]);
+    }
+
     #[test]
     fn shell_controls_and_application_arrows() {
         for (key, byte) in [(Key::C, 3), (Key::D, 4), (Key::Z, 26)] {

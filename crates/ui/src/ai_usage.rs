@@ -43,7 +43,7 @@ pub fn ai_usage_panel(
     egui::TopBottomPanel::bottom(egui::Id::new(("ai-usage-panel",ctx.viewport_id())))
         .resizable(true).default_height(360.0).min_height(100.0).max_height(max_height)
         .frame(egui::Frame::NONE.fill(super::color(colors.header)).inner_margin(12.0)
-            .stroke(Stroke::new(1.0,super::color(colors.divider))))
+            .stroke(Stroke::new(1.0_f32,super::color(colors.divider))))
         .show(ctx, |ui| {
             ui.style_mut().override_font_id = Some(FontId::proportional(11.5));
             ui.horizontal(|ui| {
@@ -102,7 +102,7 @@ pub fn ai_usage_panel(
                             if view.provider.is_some_and(|p|p!=provider) { continue; }
                             let usage=snapshot.totals(Some(provider),start,end);
                             let status=snapshot.providers.iter().find(|s|s.provider==provider);
-                            egui::Frame::NONE.inner_margin(8.0).stroke(Stroke::new(1.0,super::color(colors.divider))).show(ui,|ui| {
+                            egui::Frame::NONE.inner_margin(8.0).stroke(Stroke::new(1.0_f32,super::color(colors.divider))).show(ui,|ui| {
                                 ui.vertical(|ui| {
                                     ui.set_width(190.0);
                                     let detection=status.map_or("Not scanned",|s| if s.installed {"Detected"} else if s.local_data {"Local data only"} else {"Not detected"});
@@ -198,7 +198,7 @@ pub(super) fn draw_ai_icon(painter: &egui::Painter, rect: Rect, color: Color32, 
         p(6.5, 2.0),
     ];
     painter.add(egui::Shape::line(star, stroke));
-    let small = Stroke::new(1.0, color);
+    let small = Stroke::new(1.0_f32, color);
     painter.line_segment([p(10.2, 2.8), p(13.0, 2.8)], small);
     painter.line_segment([p(11.6, 1.4), p(11.6, 4.2)], small);
 }
@@ -370,7 +370,7 @@ fn daily_chart(
     }
     ui.painter().line_segment(
         [area.left_bottom(), area.right_bottom()],
-        Stroke::new(1.0, super::color(colors.divider)),
+        Stroke::new(1.0_f32, super::color(colors.divider)),
     );
 }
 

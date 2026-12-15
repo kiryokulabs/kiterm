@@ -161,7 +161,7 @@ impl Settings {
                                     if let Some(icon) = button.rect(icon_id) {
                                         let painter = ui.painter();
                                         let stroke = egui::Stroke::new(
-                                            1.0,
+                                            1.0_f32,
                                             if self.section == section {
                                                 ui.visuals().strong_text_color()
                                             } else {
@@ -682,7 +682,11 @@ impl Settings {
         }
     }
     fn shortcuts(&mut self, ui: &mut egui::Ui) {
-        ui.label("Modifier names: Cmd, Ctrl, Shift, Option. Example: Option+Cmd+Left");
+        ui.label(if cfg!(target_os = "linux") {
+            "Modifier names: Ctrl, Shift, Alt (Option). Cmd (⌘) only fires on macOS; Linux defaults use Ctrl+Shift and Ctrl+Alt groups. Example: Ctrl+Shift+Alt+D"
+        } else {
+            "Modifier names: Cmd, Ctrl, Shift, Option. Example: Option+Cmd+Left"
+        });
         let mut actions = Vec::new();
         for binding in kiterm_keybindings::defaults() {
             if !actions.contains(&binding.action) {
@@ -835,7 +839,7 @@ impl Settings {
         painter.rect_stroke(
             rect,
             3.0,
-            egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+            egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
             egui::StrokeKind::Inside,
         );
         ui.add_space(12.0);
