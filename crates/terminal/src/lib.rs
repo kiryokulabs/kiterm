@@ -488,6 +488,15 @@ impl Session {
         }
         Ok(())
     }
+    /// Drop any highlight. Standard terminal behavior: new input, pastes or a
+    /// plain click invalidate the selection, so Ctrl+C regains its SIGINT role.
+    pub fn clear_selection(&mut self) -> Result<()> {
+        let mut e = self.lock()?;
+        if e.term.selection.take().is_some() {
+            e.snapshot = None;
+        }
+        Ok(())
+    }
     /// Only browser-safe web links; never execute arbitrary OSC 8 URI schemes.
     pub fn link_at(&self, row: usize, col: usize) -> Result<Option<String>> {
         use alacritty_terminal::{
@@ -523,10 +532,7 @@ impl Session {
                 continue;
             }
             let mut url = e.term.bounds_to_string(*range.start(), *range.end());
-            loop {
-                let Some(last) = url.chars().last() else {
-                    break;
-                };
+            while let Some(last) = url.chars().last() {
                 let unbalanced = match last {
                     ')' => Some('('),
                     ']' => Some('['),

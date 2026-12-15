@@ -34,7 +34,10 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                 egui::Frame::NONE
                     .fill(ui_color(self.appearance.header))
-                    .stroke(egui::Stroke::new(1.0, ui_color(self.appearance.divider)))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        ui_color(self.appearance.divider),
+                    ))
                     .inner_margin(6.0)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {

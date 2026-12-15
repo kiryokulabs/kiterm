@@ -37,12 +37,26 @@ confirm_quit = true
 # Omit keybindings to use all built-in defaults.
 # If supplied, this array REPLACES the defaults, allowing shortcuts to be disabled.
 # Modifier names: Cmd, Ctrl, Shift, Option (or Alt). Use Plus for the + key.
+# "Cmd" is the physical ⌘: it only ever fires on macOS. On Linux, Super is not
+# delivered to applications and bare Ctrl is the shell's, so the built-in Linux
+# defaults use Ctrl+Shift, Ctrl+Shift+Alt and Ctrl+Alt groups instead. Writing
+# "Super"/"Meta" maps to Cmd on macOS and fails config loading elsewhere.
+# Full Linux default table: README.md ("Default shortcuts on Linux").
 # [[keybindings]]
 # shortcut = "Cmd+N"
 # action = "new_workspace"
 #
 # [[keybindings]]
 # shortcut = "Cmd+1"
+# action = { select_workspace = 1 }
+#
+# Same two actions on Linux:
+# [[keybindings]]
+# shortcut = "Ctrl+Shift+N"
+# action = "new_workspace"
+#
+# [[keybindings]]
+# shortcut = "Ctrl+Shift+1"
 # action = { select_workspace = 1 }
 
 # Split bindings (examples only; defaults already include these):

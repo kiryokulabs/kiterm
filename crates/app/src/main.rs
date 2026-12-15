@@ -1399,6 +1399,10 @@ impl App {
                             let (r, c) = point(p);
                             session.select_word(r, c)?;
                         }
+                    } else if response.clicked_by(egui::PointerButton::Primary) {
+                        // A plain click ends the copyable selection; without this,
+                        // a stale highlight would swallow every later Ctrl+C copy.
+                        session.clear_selection()?;
                     }
                     if response.drag_started() {
                         if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
@@ -1420,20 +1424,73 @@ impl App {
                     }
                 }
                 if response.hovered() || using_scrollbar {
-                    let delta = ui.input(|i| i.smooth_scroll_delta.y);
-                    if delta.abs() > 0.0 {
+                    // Read raw wheel events instead of egui's smoothed delta:
+                    // X11/Wayland mice report Line units, which egui dribbles
+                    // across many frames and can stall between repaints — the
+                    // "wheel click, not real scroll" feel on Linux.
+                    let wheel = ui.input(|i| {
+                        i.events
+                            .iter()
+                            .filter_map(|event| match event {
+                                egui::Event::MouseWheel {
+                                    unit,
+                                    delta,
+                                    modifiers,
+                                    ..
+                                } => Some((*unit, delta.y, *modifiers)),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    if wheel.iter().any(|(_, delta, _)| *delta != 0.0) {
+                        let mode = session.mode()?;
+                        // Convention (xterm/alacritty): Shift bypasses mouse
+                        // reporting, so the user can always scroll the buffer.
+                        let reporting = mode.intersects(
+                            Mode::MOUSE_REPORT_CLICK | Mode::MOUSE_MOTION | Mode::MOUSE_DRAG,
+                        );
+                        let rows = (area.height() / cell.y).floor().max(1.0) as usize;
+                        let pointer = ui.input(|i| i.pointer.interact_pos()).map(point);
+                        let fallback = session.snapshot().ok().and_then(|snapshot| snapshot.cursor);
+                        let (row, column) = pointer.or(fallback).unwrap_or((0, 0));
+                        let (report_row, report_column) = (row + 1, column + 1);
                         let remainder = self.scroll_remainder.entry(terminal_id).or_default();
-                        *remainder += delta * self.preferences.scroll_speed / cell.y;
-                        let lines = remainder.trunc() as i32;
-                        *remainder -= lines as f32;
-                        if lines != 0 {
-                            if session.mode()?.contains(Mode::ALT_SCREEN) {
-                                let sequence = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
-                                for _ in 0..lines.unsigned_abs().min(20) {
+                        for (unit, delta, modifiers) in wheel {
+                            if delta == 0.0 {
+                                continue;
+                            }
+                            // Shift forces the local path even while the app
+                            // requests reports, exactly like xterm/alacritty.
+                            let report = reporting && !modifiers.shift;
+                            let lines = match unit {
+                                egui::MouseWheelUnit::Line => delta,
+                                egui::MouseWheelUnit::Page => delta * rows as f32,
+                                egui::MouseWheelUnit::Point => delta / cell.y,
+                            } * self.preferences.scroll_speed;
+                            *remainder += lines;
+                            let steps = remainder.trunc() as i32;
+                            *remainder -= steps as f32;
+                            if steps == 0 {
+                                continue;
+                            }
+                            if report {
+                                for _ in 0..steps.abs().min(50) {
+                                    let sequence = input::wheel_report(
+                                        mode,
+                                        report_column,
+                                        report_row,
+                                        steps > 0,
+                                        modifiers,
+                                    );
+                                    session.write(&sequence)?;
+                                }
+                            } else if mode.contains(Mode::ALT_SCREEN) {
+                                let sequence = if steps > 0 { b"\x1bOA" } else { b"\x1bOB" };
+                                for _ in 0..steps.abs().min(20) {
                                     session.write(sequence)?;
                                 }
                             } else {
-                                session.scroll(lines)?;
+                                session.scroll(steps)?;
                             }
                         }
                     }
@@ -1491,7 +1548,7 @@ impl App {
                         painter.galley(cursor_pos, galley, ui_color(self.appearance.foreground));
                         painter.line_segment(
                             [preedit.left_bottom(), preedit.right_bottom()],
-                            egui::Stroke::new(1.0, ui_color(self.appearance.foreground)),
+                            egui::Stroke::new(1.0_f32, ui_color(self.appearance.foreground)),
                         );
                     }
                 }
@@ -1533,6 +1590,7 @@ impl App {
                 match event {
                     Event::Key {
                         key,
+                        physical_key,
                         pressed: true,
                         modifiers,
                         repeat,
@@ -1545,7 +1603,18 @@ impl App {
                         {
                             return Ok(());
                         }
-                        let action = self.dispatcher.dispatch(key, modifiers);
+                        // X11 reports AltGr as Ctrl+Alt. When the press also produced
+                        // text, it is AltGr input on layouts like es/de, not a shortcut.
+                        let altgr_like = !cfg!(target_os = "macos")
+                            && modifiers.ctrl
+                            && modifiers.alt
+                            && produced_text
+                            && (key.name().chars().count() == 1 || key == egui::Key::Space);
+                        let action = if altgr_like {
+                            None
+                        } else {
+                            self.dispatch_event(key, physical_key, modifiers)
+                        };
                         handled_key = action.is_some();
                         if let Some(action) = action {
                             if repeat
@@ -1577,6 +1646,7 @@ impl App {
                             if session.exited.is_none() && !composing && !altgr_text {
                                 if let Some(bytes) = input::encode(key, modifiers, session.mode()?)
                                 {
+                                    session.clear_selection()?;
                                     session.write(&bytes)?;
                                 }
                             }
@@ -1611,6 +1681,7 @@ impl App {
                                 .and_then(|id| self.sessions.get_mut(&id))
                             {
                                 if session.exited.is_none() {
+                                    session.clear_selection()?;
                                     session.write(text.as_bytes())?;
                                 }
                             }
@@ -1629,38 +1700,82 @@ impl App {
                                 .and_then(|id| self.sessions.get_mut(&id))
                             {
                                 if session.exited.is_none() {
+                                    session.clear_selection()?;
                                     session.write(text.as_bytes())?;
                                 }
                             }
                         }
                     }
                     Event::Copy => {
-                        let m = egui::Modifiers {
-                            mac_cmd: true,
-                            command: true,
-                            ..egui::Modifiers::NONE
-                        };
-                        if let Some(action) = self.dispatcher.dispatch(egui::Key::C, m) {
-                            self.action(action, ctx);
+                        // macOS: only ⌘C reaches this event; the dispatcher owns the binding.
+                        // Linux: egui-winit pre-translates Ctrl(+Shift)+C into this event and
+                        // the Key event is never delivered, so held modifiers decide whether
+                        // it is the Copy shortcut or a plain Ctrl+C. Terminal convention then
+                        // applies: with a selection Ctrl+C copies, without one the shell must
+                        // receive SIGINT.
+                        let m = clipboard_event_modifiers(ctx);
+                        match self.dispatcher.dispatch(egui::Key::C, m) {
+                            Some(action) => self.action(action, ctx),
+                            None if !cfg!(target_os = "macos") => {
+                                if let Some(session) = self
+                                    .active_terminal()
+                                    .and_then(|id| self.sessions.get_mut(&id))
+                                    .filter(|session| session.exited.is_none())
+                                {
+                                    match session.selected_text()? {
+                                        Some(text) if !text.is_empty() => {
+                                            kiterm_platform::copy(text)?;
+                                        }
+                                        _ => session.write(b"\x03")?,
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    Event::Cut => {
+                        let m = clipboard_event_modifiers(ctx);
+                        match self.dispatcher.dispatch(egui::Key::X, m) {
+                            Some(action) => self.action(action, ctx),
+                            None if !cfg!(target_os = "macos") => {
+                                if let Some(session) = self
+                                    .active_terminal()
+                                    .and_then(|id| self.sessions.get_mut(&id))
+                                    .filter(|session| session.exited.is_none())
+                                {
+                                    session.clear_selection()?;
+                                    session.write(b"\x18")?;
+                                }
+                            }
+                            None => {}
                         }
                     }
                     Event::Paste(text) => {
-                        let m = egui::Modifiers {
-                            mac_cmd: true,
-                            command: true,
-                            ..egui::Modifiers::NONE
-                        };
-                        if let Some(action) = self.dispatcher.dispatch(egui::Key::V, m) {
-                            if action == Action::Paste {
+                        let m = clipboard_event_modifiers(ctx);
+                        match self.dispatcher.dispatch(egui::Key::V, m) {
+                            Some(Action::Paste) => {
                                 if let Some(session) = self
                                     .active_terminal()
                                     .and_then(|id| self.sessions.get_mut(&id))
                                 {
+                                    session.clear_selection()?;
                                     session.paste(&text)?;
                                 }
-                            } else {
-                                self.action(action, ctx);
                             }
+                            Some(action) => self.action(action, ctx),
+                            None if !cfg!(target_os = "macos") => {
+                                // The typical Ctrl+V pastes the clipboard (egui-winit
+                                // already read it); Session::paste honors bracketed paste.
+                                if let Some(session) = self
+                                    .active_terminal()
+                                    .and_then(|id| self.sessions.get_mut(&id))
+                                    .filter(|session| session.exited.is_none())
+                                {
+                                    session.clear_selection()?;
+                                    session.paste(&text)?;
+                                }
+                            }
+                            None => {}
                         }
                     }
                     _ => {}
@@ -1672,6 +1787,23 @@ impl App {
                 break;
             }
         }
+    }
+    fn dispatch_event(
+        &self,
+        key: egui::Key,
+        physical: Option<egui::Key>,
+        m: egui::Modifiers,
+    ) -> Option<Action> {
+        // Only repair the known shifted-comma punctuation case (es: ',' -> ';').
+        // Other physical positions must not override logical shell keys on layouts
+        // like Dvorak, where logical Ctrl+E can occupy physical Ctrl+D (ClosePane).
+        self.dispatcher.dispatch(key, m).or_else(|| {
+            physical
+                .filter(|other| {
+                    m.shift && key == egui::Key::Semicolon && *other == egui::Key::Comma
+                })
+                .and_then(|other| self.dispatcher.dispatch(other, m))
+        })
     }
     fn sync_session_visibility(&mut self, ctx: &egui::Context) {
         let window_visible =
@@ -1890,11 +2022,12 @@ impl App {
             let global = match event {
                 Event::Key {
                     key,
+                    physical_key,
                     modifiers,
                     pressed: true,
                     ..
                 } => matches!(
-                    self.dispatcher.dispatch(*key, *modifiers),
+                    self.dispatch_event(*key, *physical_key, *modifiers),
                     Some(
                         Action::OpenSettings
                             | Action::ReloadConfiguration
@@ -1903,13 +2036,14 @@ impl App {
                             | Action::ToggleFullscreen
                             | Action::Quit
                     )
-                ) && (self.pending_quit.is_none() || self.dispatcher.dispatch(*key, *modifiers) == Some(Action::Quit)),
+                ) && (self.pending_quit.is_none()
+                    || self.dispatch_event(*key, *physical_key, *modifiers) == Some(Action::Quit)),
                 _ => false,
             };
             let modal_escape=blocked && matches!(event,
                 Event::Key {key:egui::Key::Escape,modifiers,..} if *modifiers==egui::Modifiers::NONE);
             let action=match event {
-                Event::Key {key,modifiers,pressed:true,..}=>self.dispatcher.dispatch(*key,*modifiers),
+                Event::Key {key,physical_key,modifiers,pressed:true,..}=>self.dispatch_event(*key,*physical_key,*modifiers),
                 _=>None,
             };
             let app_shortcut=action.is_some_and(|action|!matches!(action,Action::Copy|Action::Paste));
@@ -2056,9 +2190,34 @@ impl App {
             );
             self.search_bar(ui, id, terminal_rect);
             if !self.blocked() {
-                let response =
-                    ui.interact(rect, egui::Id::new(("pane-menu", id)), egui::Sense::hover());
+                // egui 0.32 popups only react to responses whose sense includes clicks:
+                // a hover-only id never reports `secondary_clicked`, so right-clicks died
+                // silently. Re-interacting the terminal's own id keeps its hit order and
+                // cannot steal primary clicks (same id) from focus, drag-select or links.
+                let response = ui.interact(
+                    terminal_rect,
+                    egui::Id::new(("terminal", id)),
+                    egui::Sense::click_and_drag(),
+                );
                 response.context_menu(|ui| {
+                    let has_selection = self
+                        .manager
+                        .active()
+                        .and_then(|w| w.panes.iter().find(|p| p.id == id))
+                        .and_then(|p| self.sessions.get(&p.active_tab))
+                        .is_some_and(|session| session.has_selection().unwrap_or(false));
+                    if ui
+                        .add_enabled(has_selection, egui::Button::new("Copy"))
+                        .clicked()
+                    {
+                        menu_action = Some((id, Action::Copy));
+                        ui.close();
+                    }
+                    if ui.button("Paste").clicked() {
+                        menu_action = Some((id, Action::Paste));
+                        ui.close();
+                    }
+                    ui.separator();
                     for (label, action) in [
                         ("Split right", Action::SplitRight),
                         ("Split down", Action::SplitDown),
@@ -2327,6 +2486,28 @@ fn layout_rect(rect: Rect) -> LayoutRect {
         y: rect.top(),
         width: rect.width().max(0.0),
         height: rect.height().max(0.0),
+    }
+}
+/// The modifier state egui-winit attributed to a synthesized clipboard command.
+/// macOS reports ⌘ here. On X11/Wayland egui-winit pre-translates Ctrl (and
+/// any co-held Shift/Alt) into Copy/Cut/Paste events without preserving them,
+/// so the live held-modifier state reconstructs the real chord.
+fn clipboard_event_modifiers(ctx: &egui::Context) -> egui::Modifiers {
+    if cfg!(target_os = "macos") {
+        egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        }
+    } else {
+        let held = ctx.input(|i| i.modifiers);
+        egui::Modifiers {
+            ctrl: true,
+            command: true,
+            shift: held.shift,
+            alt: held.alt,
+            ..egui::Modifiers::NONE
+        }
     }
 }
 fn ui_rect(rect: LayoutRect) -> Rect {

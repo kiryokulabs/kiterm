@@ -92,11 +92,26 @@ fn cmd() -> Modifiers {
         ..Modifiers::NONE
     }
 }
+/// The key and modifier set the active platform table binds to `action`.
+fn shortcut(app: &App, action: Action) -> (Key, Modifiers) {
+    kiterm_keybindings::binding_for(&app.preferences.keybindings, action)
+        .unwrap_or_else(|| panic!("no default binding for {action:?}"))
+}
+/// Press the real platform shortcut that triggers `action`.
+fn press(app: &mut App, ctx: &egui::Context, action: Action) {
+    let (pressed, modifiers) = shortcut(app, action);
+    key(app, ctx, pressed, modifiers);
+}
+/// Held-modifier state that reveals `action`'s hints, without a key press.
+fn held(app: &App, action: Action) -> Modifiers {
+    shortcut(app, action).1
+}
 
 #[test]
 fn typing_and_shortcut_coalesced_in_one_frame_do_not_lose_terminal_text() {
     let (mut app, ctx, dir) = fixture();
     let original = app.active_terminal().unwrap();
+    let (split_key, split_modifiers) = shortcut(&app, Action::SplitRight);
     frame(
         &mut app,
         &ctx,
@@ -117,14 +132,14 @@ fn typing_and_shortcut_coalesced_in_one_frame_do_not_lose_terminal_text() {
                 modifiers: Modifiers::NONE,
             },
             Event::Key {
-                key: Key::D,
-                physical_key: Some(Key::D),
+                key: split_key,
+                physical_key: Some(split_key),
                 pressed: true,
                 repeat: false,
-                modifiers: cmd(),
+                modifiers: split_modifiers,
             },
         ],
-        cmd(),
+        split_modifiers,
     );
     assert_eq!(app.sessions.len(), 2);
     until(&mut app, |app| {
@@ -187,11 +202,11 @@ fn local_terminal_tabs_preserve_independent_processes_and_input_routing() {
     let a = app.active_pane().unwrap();
     let first = app.active_terminal().unwrap();
     let pid = app.sessions[&first].process_id();
-    key(&mut app, &ctx, Key::D, cmd());
+    press(&mut app, &ctx, Action::SplitRight);
     let b = app.active_pane().unwrap();
     let second = app.active_terminal().unwrap();
     let layout = app.manager.active().unwrap().layout.clone();
-    key(&mut app, &ctx, Key::T, cmd());
+    press(&mut app, &ctx, Action::NewTab);
     let third = app.active_terminal().unwrap();
     assert_eq!(app.active_pane(), Some(b));
     assert_eq!(app.manager.active().unwrap().layout, layout);
@@ -243,25 +258,9 @@ fn local_terminal_tabs_preserve_independent_processes_and_input_routing() {
     key(&mut app, &ctx, Key::Num1, Modifiers::CTRL);
     assert_eq!(app.active_terminal(), Some(second));
     assert_eq!(app.active_pane(), Some(b));
-    key(
-        &mut app,
-        &ctx,
-        Key::CloseBracket,
-        Modifiers {
-            shift: true,
-            ..cmd()
-        },
-    );
+    press(&mut app, &ctx, Action::NextTab);
     assert_eq!(app.active_terminal(), Some(third));
-    key(
-        &mut app,
-        &ctx,
-        Key::OpenBracket,
-        Modifiers {
-            shift: true,
-            ..cmd()
-        },
-    );
+    press(&mut app, &ctx, Action::PreviousTab);
     assert_eq!(app.active_terminal(), Some(second));
     key(&mut app, &ctx, Key::Tab, Modifiers::CTRL);
     key(
@@ -298,11 +297,11 @@ fn local_terminal_tabs_preserve_independent_processes_and_input_routing() {
     app.focus_pane(b);
     key(&mut app, &ctx, Key::Tab, Modifiers::CTRL);
     assert_eq!(app.active_terminal(), Some(third));
-    key(&mut app, &ctx, Key::W, cmd());
+    press(&mut app, &ctx, Action::CloseTab);
     assert!(!app.sessions.contains_key(&third));
     assert_eq!(app.active_terminal(), Some(second));
     assert_eq!(app.sessions[&first].process_id(), pid);
-    key(&mut app, &ctx, Key::D, Modifiers::CTRL);
+    press(&mut app, &ctx, Action::ClosePane);
     assert!(!app.sessions.contains_key(&second));
     assert_eq!(app.active_pane(), Some(a));
     app.persist();
@@ -322,34 +321,16 @@ fn three_panes_local_tabs_spatial_focus_resize_and_pane_close() {
     let (mut app, ctx, dir) = fixture();
     let a = app.active_pane().unwrap();
     let first = app.active_terminal().unwrap();
-    key(&mut app, &ctx, Key::D, cmd());
+    press(&mut app, &ctx, Action::SplitRight);
     let b = app.active_pane().unwrap();
-    key(
-        &mut app,
-        &ctx,
-        Key::D,
-        Modifiers {
-            shift: true,
-            ..cmd()
-        },
-    );
+    press(&mut app, &ctx, Action::SplitDown);
     let c = app.active_pane().unwrap();
     let c_first = app.active_terminal().unwrap();
-    key(&mut app, &ctx, Key::T, cmd());
+    press(&mut app, &ctx, Action::NewTab);
     let c_second = app.active_terminal().unwrap();
-    key(
-        &mut app,
-        &ctx,
-        Key::ArrowUp,
-        Modifiers { alt: true, ..cmd() },
-    );
+    press(&mut app, &ctx, Action::FocusUp);
     assert_eq!(app.active_pane(), Some(b));
-    key(
-        &mut app,
-        &ctx,
-        Key::ArrowLeft,
-        Modifiers { alt: true, ..cmd() },
-    );
+    press(&mut app, &ctx, Action::FocusLeft);
     assert_eq!(app.active_pane(), Some(a));
     let before = app.geometry();
     let start = ui_rect(before.dividers[0].rect).center();
@@ -400,7 +381,7 @@ fn three_panes_local_tabs_spatial_focus_resize_and_pane_close() {
         until(&mut app, |app| text(&app.sessions[&id]).contains(&expected));
     }
     app.focus_pane(c);
-    key(&mut app, &ctx, Key::D, Modifiers::CTRL);
+    press(&mut app, &ctx, Action::ClosePane);
     assert!(!app.sessions.contains_key(&c_first));
     assert!(!app.sessions.contains_key(&c_second));
     assert_eq!(app.sessions.len(), 2);
@@ -420,14 +401,14 @@ fn failed_terminal_or_split_creation_does_not_replace_running_sessions() {
     let tab = app.active_terminal().unwrap();
     let pid = app.sessions[&tab].process_id();
     app.preferences.shell = "/nonexistent-kiterm-shell".into();
-    key(&mut app, &ctx, Key::T, cmd());
+    press(&mut app, &ctx, Action::NewTab);
     assert_eq!(app.sessions.len(), 1);
     assert_eq!(app.active_terminal(), Some(tab));
     app.action(Action::SplitRight, &ctx);
     assert_eq!(app.active_pane(), Some(pane));
     assert_eq!(app.sessions[&tab].process_id(), pid);
     assert!(app.error.is_some());
-    key(&mut app, &ctx, Key::D, Modifiers::CTRL);
+    press(&mut app, &ctx, Action::ClosePane);
     assert_eq!(app.sessions.len(), 1);
     assert_eq!(app.active_pane(), Some(pane));
     drop(app);
@@ -461,7 +442,7 @@ fn header_directory_tracks_cd_and_new_terminal_inherits_it() {
             .directory,
         sub.canonicalize().unwrap()
     );
-    key(&mut app, &ctx, Key::T, cmd());
+    press(&mut app, &ctx, Action::NewTab);
     assert_eq!(
         app.manager
             .active()
@@ -527,7 +508,7 @@ fn click(app: &mut App, ctx: &egui::Context, pos: egui::Pos2) {
 fn pane_header_hover_controls_are_local_and_focus_is_a_top_line() {
     let (mut app, ctx, dir) = fixture();
     let first_pane = app.active_pane().unwrap();
-    key(&mut app, &ctx, Key::D, cmd());
+    press(&mut app, &ctx, Action::SplitRight);
     let second_pane = app.active_pane().unwrap();
     let output = frame(&mut app, &ctx, Vec::new(), Modifiers::NONE);
     let geometry = app.geometry();
@@ -632,7 +613,7 @@ fn hover_split_icons_target_their_pane_and_keep_independent_sessions() {
     let first = app.active_pane().unwrap();
     let terminal = app.active_terminal().unwrap();
     let pid = app.sessions[&terminal].process_id();
-    key(&mut app, &ctx, Key::D, cmd());
+    press(&mut app, &ctx, Action::SplitRight);
     let second = app.active_pane().unwrap();
     let second_terminal = app.active_terminal().unwrap();
     let second_pid = app.sessions[&second_terminal].process_id();
@@ -760,7 +741,7 @@ fn path_tabs_are_clickable_and_keyboard_close_leaves_its_pane_running() {
         text(&app.sessions[&first]).contains("FIRST_READY")
     });
     app.refresh_directories(&ctx, true);
-    key(&mut app, &ctx, Key::T, cmd());
+    press(&mut app, &ctx, Action::NewTab);
     let second = app.active_terminal().unwrap();
     app.sessions
         .get_mut(&second)
@@ -789,7 +770,7 @@ fn path_tabs_are_clickable_and_keyboard_close_leaves_its_pane_running() {
             && rect.left() >= app.content_bounds.x
             && rect.top() < app.preferences.header_height()));
     click(&mut app, &ctx, second_label.center());
-    key(&mut app, &ctx, Key::W, cmd());
+    press(&mut app, &ctx, Action::CloseTab);
     assert!(!app.sessions.contains_key(&second));
     assert_eq!(app.active_pane(), Some(pane));
     assert_eq!(app.active_terminal(), Some(first));
@@ -817,7 +798,7 @@ fn workspace_close_requires_confirmation_and_cancel_preserves_sessions() {
         Some(workspace)
     );
     assert!(app.blocked());
-    key(&mut app, &ctx, Key::T, cmd());
+    press(&mut app, &ctx, Action::NewTab);
     assert_eq!(app.sessions.len(), 1);
     assert_eq!(app.sessions[&terminal].process_id(), pid);
     key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
@@ -854,8 +835,8 @@ fn workspace_close_requires_confirmation_and_cancel_preserves_sessions() {
 fn confirmation_closes_only_requested_workspace_and_persists_remaining_sessions() {
     let (mut app, ctx, dir) = fixture();
     let a = app.manager.active_workspace.unwrap();
-    key(&mut app, &ctx, Key::D, cmd());
-    key(&mut app, &ctx, Key::T, cmd());
+    press(&mut app, &ctx, Action::SplitRight);
+    press(&mut app, &ctx, Action::NewTab);
     let closing: Vec<_> = app.sessions.keys().copied().collect();
     assert_eq!(closing.len(), 3);
     let b = app.manager.create("B".into(), dir.clone());
@@ -893,11 +874,11 @@ fn closing_final_terminal_confirms_workspace_but_ordinary_terminal_close_does_no
     let (mut app, ctx, dir) = fixture();
     let workspace = app.manager.active_workspace.unwrap();
     let original = app.active_terminal().unwrap();
-    key(&mut app, &ctx, Key::T, cmd());
-    key(&mut app, &ctx, Key::W, cmd());
+    press(&mut app, &ctx, Action::NewTab);
+    press(&mut app, &ctx, Action::CloseTab);
     assert!(app.pending_workspace_close.is_none());
     assert_eq!(app.sessions.len(), 1);
-    key(&mut app, &ctx, Key::W, cmd());
+    press(&mut app, &ctx, Action::CloseTab);
     assert_eq!(
         app.pending_workspace_close.map(|(id, _)| id),
         Some(workspace)
@@ -972,15 +953,7 @@ fn insufficient_split_room_uses_bottom_center_toast_without_dismiss_or_layout_ch
 }
 
 fn reopen(app: &mut App, ctx: &egui::Context) {
-    key(
-        app,
-        ctx,
-        Key::T,
-        Modifiers {
-            shift: true,
-            ..cmd()
-        },
-    );
+    press(app, ctx, Action::ReopenLastClosed);
 }
 
 #[test]
@@ -990,17 +963,9 @@ fn reopen_pane_restores_layout_local_tabs_and_fresh_processes() {
     let original_pid = app.sessions[&original].process_id();
     reopen(&mut app, &ctx); // Empty history is a no-op.
     assert_eq!(app.sessions.len(), 1);
-    key(&mut app, &ctx, Key::D, cmd());
-    key(
-        &mut app,
-        &ctx,
-        Key::D,
-        Modifiers {
-            shift: true,
-            ..cmd()
-        },
-    );
-    key(&mut app, &ctx, Key::T, cmd());
+    press(&mut app, &ctx, Action::SplitRight);
+    press(&mut app, &ctx, Action::SplitDown);
+    press(&mut app, &ctx, Action::NewTab);
     let saved = app.manager.active().unwrap().clone();
     let pane = saved.active_pane().unwrap().clone();
     let old_pids: Vec<_> = pane
@@ -1008,7 +973,7 @@ fn reopen_pane_restores_layout_local_tabs_and_fresh_processes() {
         .iter()
         .map(|t| app.sessions[&t.id].process_id())
         .collect();
-    key(&mut app, &ctx, Key::D, Modifiers::CTRL);
+    press(&mut app, &ctx, Action::ClosePane);
     assert_eq!(app.closed_items.len(), 1);
     assert!(pane.tabs.iter().all(|t| !app.sessions.contains_key(&t.id)));
     reopen(&mut app, &ctx);
@@ -1043,9 +1008,9 @@ fn reopen_pane_restores_layout_local_tabs_and_fresh_processes() {
 fn reopen_workspace_then_pane_follows_confirmed_close_order() {
     let (mut app, ctx, dir) = fixture();
     let workspace = app.manager.active_workspace.unwrap();
-    key(&mut app, &ctx, Key::D, cmd());
+    press(&mut app, &ctx, Action::SplitRight);
     let saved = app.manager.active().unwrap().clone();
-    key(&mut app, &ctx, Key::D, Modifiers::CTRL);
+    press(&mut app, &ctx, Action::ClosePane);
     let other = app.manager.create("B".into(), dir.clone());
     app.reconcile(&ctx);
     let survivor = app.active_terminal().unwrap();
@@ -1086,20 +1051,12 @@ fn reopen_workspace_then_pane_follows_confirmed_close_order() {
 #[test]
 fn reopen_preserves_layout_edits_and_failed_spawn_can_be_retried() {
     let (mut app, ctx, dir) = fixture();
-    key(&mut app, &ctx, Key::D, cmd());
+    press(&mut app, &ctx, Action::SplitRight);
     let closed = app.active_pane().unwrap();
     let terminal = app.active_terminal().unwrap();
-    key(&mut app, &ctx, Key::W, cmd()); // Last terminal in a split closes its pane.
+    press(&mut app, &ctx, Action::CloseTab); // Last terminal in a split closes its pane.
     assert_eq!(app.closed_items.len(), 1);
-    key(
-        &mut app,
-        &ctx,
-        Key::D,
-        Modifiers {
-            shift: true,
-            ..cmd()
-        },
-    );
+    press(&mut app, &ctx, Action::SplitDown);
     let added = app.active_pane().unwrap();
     let live: Vec<_> = app
         .sessions
@@ -1138,8 +1095,8 @@ fn reopen_preserves_layout_edits_and_failed_spawn_can_be_retried() {
 fn closing_an_ordinary_terminal_does_not_enter_pane_workspace_history() {
     let (mut app, ctx, dir) = fixture();
     let terminal = app.active_terminal().unwrap();
-    key(&mut app, &ctx, Key::T, cmd());
-    key(&mut app, &ctx, Key::W, cmd());
+    press(&mut app, &ctx, Action::NewTab);
+    press(&mut app, &ctx, Action::CloseTab);
     assert!(app.closed_items.is_empty());
     reopen(&mut app, &ctx);
     assert_eq!(app.active_terminal(), Some(terminal));
@@ -1151,17 +1108,9 @@ fn closing_an_ordinary_terminal_does_not_enter_pane_workspace_history() {
 #[test]
 fn reopen_last_workspace_restores_all_panes_tabs_and_metadata() {
     let (mut app, ctx, dir) = fixture();
-    key(&mut app, &ctx, Key::D, cmd());
-    key(&mut app, &ctx, Key::T, cmd());
-    key(
-        &mut app,
-        &ctx,
-        Key::D,
-        Modifiers {
-            shift: true,
-            ..cmd()
-        },
-    );
+    press(&mut app, &ctx, Action::SplitRight);
+    press(&mut app, &ctx, Action::NewTab);
+    press(&mut app, &ctx, Action::SplitDown);
     app.manager.active_mut().unwrap().description = "My project".into();
     app.refresh_directories(&ctx, true);
     let saved = app.manager.active().unwrap().clone();
@@ -1296,7 +1245,7 @@ fn graphical_settings_have_sections_theme_picker_and_cancel_without_mutations() 
     let terminal = app.active_terminal().unwrap();
     let pid = app.sessions[&terminal].process_id();
     let original = app.preferences.clone();
-    key(&mut app, &ctx, Key::Comma, cmd());
+    press(&mut app, &ctx, Action::OpenSettings);
     click_label(&mut app, &ctx, "Kiterm Dark");
     click_label(&mut app, &ctx, "Kanagawa");
     assert_eq!(app.settings.as_ref().unwrap().draft.theme, Theme::Kanagawa);
@@ -1345,8 +1294,8 @@ fn graphical_settings_have_sections_theme_picker_and_cancel_without_mutations() 
 fn graphical_save_applies_and_persists_colors_metrics_behavior_and_shortcuts_without_restarting_shells(
 ) {
     let (mut app, ctx, dir) = fixture();
-    key(&mut app, &ctx, Key::D, cmd());
-    key(&mut app, &ctx, Key::T, cmd());
+    press(&mut app, &ctx, Action::SplitRight);
+    press(&mut app, &ctx, Action::NewTab);
     let original_workspace = app.manager.active_workspace.unwrap();
     app.manager.create("Inactive".into(), dir.clone());
     app.reconcile(&ctx);
@@ -2166,17 +2115,13 @@ fn split_shortcuts_and_hover_actions_inherit_live_parent_cwd_without_waiting_for
                 );
                 app.reconcile(&ctx);
             } else {
-                key(
+                press(
                     &mut app,
                     &ctx,
-                    Key::D,
                     if down {
-                        Modifiers {
-                            shift: true,
-                            ..cmd()
-                        }
+                        Action::SplitDown
                     } else {
-                        cmd()
+                        Action::SplitRight
                     },
                 );
             }
@@ -2212,10 +2157,12 @@ fn application_icon_assets_decode_with_alpha_for_native_viewports() {
         .unwrap();
     assert_eq!((icon.width, icon.height), (256, 256));
     assert_eq!(icon.rgba.len(), 256 * 256 * 4);
-    assert!(icon.rgba.chunks_exact(4).any(|p| p[3] == 0));
+    assert!(icon.rgba.as_chunks::<4>().0.iter().any(|p| p[3] == 0));
     assert!(icon
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|p| p[0] > 230 && p[1] > 230 && p[2] > 230 && p[3] == 255));
     let data = include_bytes!("../../../assets/icon/kiterm.icns");
     assert_eq!(&data[..4], b"icns");
@@ -2239,7 +2186,7 @@ fn ai_usage_shortcut_is_non_modal_and_preserves_independent_sessions() {
     let height = app.content_bounds.height;
     assert!(!app.ai_panel_visible);
     assert!(app.ai_monitor.is_none());
-    key(&mut app, &ctx, Key::J, cmd());
+    press(&mut app, &ctx, Action::ToggleAiUsage);
     assert!(app.ai_panel_visible);
     assert!(!app.blocked());
     assert!(app.content_bounds.height < height);
@@ -2261,7 +2208,7 @@ fn ai_usage_shortcut_is_non_modal_and_preserves_independent_sessions() {
     for (id, pid) in &pids {
         assert_eq!(app.sessions[id].process_id(), *pid);
     }
-    key(&mut app, &ctx, Key::J, cmd());
+    press(&mut app, &ctx, Action::ToggleAiUsage);
     assert!(!app.ai_panel_visible);
     assert_eq!(app.content_bounds.height, height);
     assert!(
@@ -2321,7 +2268,7 @@ fn git_panel_shortcut_detects_active_path_and_preserves_independent_sessions() {
     let height = app.content_bounds.height;
     assert!(!app.git_panel_visible);
     assert!(app.git_monitor.is_none());
-    key(&mut app, &ctx, Key::G, cmd());
+    press(&mut app, &ctx, Action::ToggleGitPanel);
     assert!(app.git_panel_visible);
     assert!(!app.blocked());
     assert!(app.content_bounds.height < height);
@@ -2344,7 +2291,7 @@ fn git_panel_shortcut_detects_active_path_and_preserves_independent_sessions() {
     for (id, pid) in &pids {
         assert_eq!(app.sessions[id].process_id(), *pid);
     }
-    key(&mut app, &ctx, Key::G, cmd());
+    press(&mut app, &ctx, Action::ToggleGitPanel);
     assert!(!app.git_panel_visible);
     assert_eq!(app.content_bounds.height, height);
     drop(app);
@@ -2485,7 +2432,7 @@ fn sidebar_drag_reorders_and_persists_without_switching_or_restarting_workspaces
     for (id, pid) in &pids {
         assert_eq!(app.sessions[id].process_id(), *pid);
     }
-    key(&mut app, &ctx, Key::Num1, cmd());
+    press(&mut app, &ctx, Action::SelectWorkspace(1));
     assert_eq!(app.manager.active_workspace, Some(a));
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
@@ -2579,7 +2526,8 @@ fn holding_workspace_modifiers_shows_hints_without_switching_or_restarting_sessi
             .map(|(text, _)| text)
             .collect::<Vec<_>>()
     };
-    let output = frame(&mut app, &ctx, vec![], cmd());
+    let primary = held(&app, Action::SelectWorkspace(1));
+    let output = frame(&mut app, &ctx, vec![], primary);
     let labels = sidebar_labels(&output);
     assert!(labels.iter().any(|text| text == "1"));
     assert!(labels.iter().any(|text| text == "2"));
@@ -2588,6 +2536,7 @@ fn holding_workspace_modifiers_shows_hints_without_switching_or_restarting_sessi
     assert!(!sidebar_labels(&output)
         .iter()
         .any(|text| text == "1" || text == "2"));
+    let stale = held(&app, Action::SelectWorkspace(1));
     let mut config = app.preferences.clone();
     for binding in &mut config.keybindings {
         if let Action::SelectWorkspace(n) = binding.action {
@@ -2595,7 +2544,7 @@ fn holding_workspace_modifiers_shows_hints_without_switching_or_restarting_sessi
         }
     }
     app.accept_configuration(config, &ctx).unwrap();
-    let output = frame(&mut app, &ctx, vec![], cmd());
+    let output = frame(&mut app, &ctx, vec![], stale);
     assert!(!sidebar_labels(&output)
         .iter()
         .any(|text| text == "1" || text == "2"));
@@ -2651,9 +2600,11 @@ fn collapsed_sidebar_selects_workspaces_preserves_sessions_and_shows_custom_numb
             .map(|(text, _)| text)
             .collect::<Vec<_>>()
     };
-    let output = frame(&mut app, &ctx, vec![], cmd());
+    let primary = held(&app, Action::SelectWorkspace(1));
+    let output = frame(&mut app, &ctx, vec![], primary);
     assert!(labels(&output).iter().any(|s| s == "1"));
     assert!(labels(&output).iter().any(|s| s == "2"));
+    let stale = held(&app, Action::SelectWorkspace(1));
     let mut config = app.preferences.clone();
     for binding in &mut config.keybindings {
         if let Action::SelectWorkspace(n) = binding.action {
@@ -2661,7 +2612,7 @@ fn collapsed_sidebar_selects_workspaces_preserves_sessions_and_shows_custom_numb
         }
     }
     app.accept_configuration(config, &ctx).unwrap();
-    let output = frame(&mut app, &ctx, vec![], cmd());
+    let output = frame(&mut app, &ctx, vec![], stale);
     assert!(!labels(&output).iter().any(|s| s == "1" || s == "2"));
     let output = frame(&mut app, &ctx, vec![], Modifiers::ALT);
     assert!(labels(&output).iter().any(|s| s == "1"));
@@ -2766,7 +2717,7 @@ fn pane_find_searches_scrollback_and_does_not_send_query_or_enter_to_the_shell()
     until(&mut app, |app| {
         text(&app.sessions[&id]).contains("SEARCH_READY")
     });
-    key(&mut app, &ctx, Key::F, cmd());
+    press(&mut app, &ctx, Action::Find);
     assert!(app.searches.contains_key(&id));
     let rect = app.searches[&id].rect.unwrap();
     let pane = app
@@ -2895,7 +2846,7 @@ fn find_is_terminal_local_and_does_not_capture_input_after_switching_panes() {
     let first = app.active_terminal().unwrap();
     app.action(Action::SplitRight, &ctx);
     let second = app.active_terminal().unwrap();
-    key(&mut app, &ctx, Key::F, cmd());
+    press(&mut app, &ctx, Action::Find);
     frame(
         &mut app,
         &ctx,
@@ -2933,7 +2884,7 @@ fn find_is_terminal_local_and_does_not_capture_input_after_switching_panes() {
         app.terminal_events,
         vec![Event::Text("normal terminal text".into())]
     );
-    key(&mut app, &ctx, Key::F, cmd());
+    press(&mut app, &ctx, Action::Find);
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     assert!(app.searches[&second].editing || app.searches[&second].focus);
     app.action(Action::NewTab, &ctx);
@@ -2947,7 +2898,7 @@ fn find_is_terminal_local_and_does_not_capture_input_after_switching_panes() {
 #[test]
 fn find_controls_have_small_centered_aligned_vector_icons() {
     let (mut app, ctx, dir) = fixture();
-    key(&mut app, &ctx, Key::F, cmd());
+    press(&mut app, &ctx, Action::Find);
     let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let id = app.active_terminal().unwrap();
     let bounds = app.searches[&id].rect.unwrap();
@@ -3580,12 +3531,12 @@ fn quit_confirmation_cancel_escape_and_enter_preserve_running_sessions() {
     let (mut app, ctx, dir) = fixture();
     let terminal = app.active_terminal().unwrap();
     let pid = app.sessions[&terminal].process_id();
-    key(&mut app, &ctx, Key::Q, cmd());
+    press(&mut app, &ctx, Action::Quit);
     assert!(app.pending_quit.is_some());
     assert!(!app.quit);
-    key(&mut app, &ctx, Key::Q, cmd());
+    press(&mut app, &ctx, Action::Quit);
     assert!(app.pending_quit.is_some());
-    key(&mut app, &ctx, Key::T, cmd());
+    press(&mut app, &ctx, Action::NewTab);
     assert_eq!(app.sessions.len(), 1);
     let mut events = vec![Event::Text("SHOULD_NOT_REACH_SHELL".into())];
     app.capture_events(&mut events);
@@ -3670,7 +3621,7 @@ fn settings_can_disable_quit_confirmation_and_persist_it() {
     assert!(!saved.confirm_quit);
     let state = kiterm_persistence::load(&app.state_path).unwrap().unwrap();
     assert!(!state.preferences.confirm_quit);
-    key(&mut app, &ctx, Key::Q, cmd());
+    press(&mut app, &ctx, Action::Quit);
     assert!(app.quit);
     assert!(app.pending_quit.is_none());
     drop(app);
@@ -3687,7 +3638,7 @@ fn quit_confirmation_uses_custom_dispatcher_binding() {
         action: Action::Quit,
     });
     app.dispatcher = Dispatcher::new(&bindings).unwrap();
-    key(&mut app, &ctx, Key::Q, cmd());
+    press(&mut app, &ctx, Action::Quit);
     assert!(app.pending_quit.is_none());
     key(&mut app, &ctx, Key::Q, Modifiers { alt: true, ..cmd() });
     assert!(app.pending_quit.is_some());
@@ -3699,16 +3650,17 @@ fn quit_confirmation_uses_custom_dispatcher_binding() {
 #[test]
 fn quit_stops_coalesced_terminal_input_after_the_shortcut() {
     let (mut app, ctx, dir) = fixture();
+    let (quit_key, quit_modifiers) = shortcut(&app, Action::Quit);
     frame(
         &mut app,
         &ctx,
         vec![
             Event::Key {
-                key: Key::Q,
-                physical_key: Some(Key::Q),
+                key: quit_key,
+                physical_key: Some(quit_key),
                 pressed: true,
                 repeat: false,
-                modifiers: cmd(),
+                modifiers: quit_modifiers,
             },
             Event::Text("touch SHOULD_NOT_EXIST\r".into()),
             Event::Key {
@@ -3734,6 +3686,596 @@ fn quit_stops_coalesced_terminal_input_after_the_shortcut() {
         text(&app.sessions[&terminal]).contains("AFTER_QUIT")
     });
     assert!(!dir.join("SHOULD_NOT_EXIST").exists());
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn egui_winit_clipboard_events_route_to_the_binding_or_back_to_the_shell() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(
+            b"stty -echo; n=0; trap 'n=$((n+1)); printf \"KILLED_%s\\n\" \"$n\"' INT; printf 'SETUP_%s\\n' OK; while :; do sleep 0.1; done\r",
+        )
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions
+            .get(&terminal)
+            .is_some_and(|session| text(session).contains("SETUP_OK"))
+    });
+    let signals = |app: &App| {
+        let output = text(&app.sessions[&terminal]);
+        output
+            .split("SETUP_OK")
+            .last()
+            .unwrap_or_default()
+            .matches("KILLED_")
+            .count()
+    };
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    // egui-winit turns Ctrl+Shift+C into Event::Copy before the dispatcher ever
+    // sees a key: it must run the bound Copy action and never write SIGINT.
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Copy],
+        egui::Modifiers {
+            shift: true,
+            ..ctrl
+        },
+    );
+    for _ in 0..25 {
+        thread::sleep(Duration::from_millis(20));
+        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+    }
+    assert_eq!(signals(&app), 0, "Copy shortcut sent SIGINT");
+    assert!(app.error.is_none(), "{:?}", app.error);
+    // The same event without Shift matches no binding: it is a real Ctrl+C and
+    // the shell must receive the interrupt.
+    frame(&mut app, &ctx, vec![Event::Copy], ctrl);
+    until(&mut app, |app| signals(app) == 1);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn right_click_on_a_terminal_opens_the_pane_context_menu() {
+    let (mut app, ctx, dir) = fixture();
+    let pos = ui_rect(app.geometry().panes[0].1).center();
+    let right_click = |app: &mut App, ctx: &egui::Context| {
+        for pressed in [true, false] {
+            frame(
+                app,
+                ctx,
+                vec![Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+                Modifiers::NONE,
+            );
+        }
+    };
+    assert!(!egui::Popup::is_any_open(&ctx), "stale popup at start");
+    right_click(&mut app, &ctx);
+    assert!(
+        egui::Popup::is_any_open(&ctx),
+        "right-click did not open the pane context menu"
+    );
+    // A plain left click outside the menu closes it again.
+    let outside = pos - egui::vec2(pos.x * 0.5, 40.0);
+    for pressed in [true, false] {
+        frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerButton {
+                pos: outside,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }],
+            Modifiers::NONE,
+        );
+    }
+    assert!(
+        !egui::Popup::is_any_open(&ctx),
+        "menu survived a left click"
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn plain_ctrl_c_copies_a_selection_and_reverts_to_sigint_once_it_is_gone() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(
+            b"stty -echo; n=0; trap 'n=$((n+1)); printf \"KILLED_%s\\n\" \"$n\"' INT; printf 'SETUP_%s\\n' OK; while :; do sleep 0.1; done\r",
+        )
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions
+            .get(&terminal)
+            .is_some_and(|session| text(session).contains("SETUP_OK"))
+    });
+    let signals = |app: &App| {
+        let output = text(&app.sessions[&terminal]);
+        output
+            .split("SETUP_OK")
+            .last()
+            .unwrap_or_default()
+            .matches("KILLED_")
+            .count()
+    };
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    {
+        let session = app.sessions.get_mut(&terminal).unwrap();
+        session.selection_start(0, 0).unwrap();
+        session.selection_update(2, 4).unwrap();
+        assert!(session
+            .selected_text()
+            .unwrap()
+            .is_some_and(|t| !t.is_empty()));
+    }
+    // While text is selected the typical Ctrl+C copies it instead of interrupting.
+    frame(&mut app, &ctx, vec![Event::Copy], ctrl);
+    for _ in 0..25 {
+        thread::sleep(Duration::from_millis(20));
+        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+    }
+    assert_eq!(signals(&app), 0, "Ctrl+C with a selection sent SIGINT");
+    // A plain left click ends the selection; then Ctrl+C interrupts again.
+    let pos = ui_rect(app.geometry().panes[0].1).center();
+    for pressed in [true, false] {
+        frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }],
+            Modifiers::NONE,
+        );
+    }
+    assert!(app.sessions[&terminal].selected_text().unwrap().is_none());
+    frame(&mut app, &ctx, vec![Event::Copy], ctrl);
+    until(&mut app, |app| signals(app) == 1);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn plain_ctrl_v_pastes_the_clipboard_text_into_the_shell() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"stty -echo; read v; printf 'GOT:%s\\n' \"$v\"\r")
+        .unwrap();
+    {
+        let session = app.sessions.get_mut(&terminal).unwrap();
+        session.selection_start(0, 0).unwrap();
+        session.selection_update(0, 2).unwrap();
+    }
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Paste("clip line\n".into())],
+        ctrl,
+    );
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("GOT:clip line")
+    });
+    assert!(
+        app.sessions[&terminal].selected_text().unwrap().is_none(),
+        "pasting kept a stale selection alive"
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn altgr_presses_write_text_instead_of_firing_ctrl_alt_shortcuts() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"stty -echo; read v; printf 'GOT:%s\\n' \"$v\"\r")
+        .unwrap();
+    let altgr = egui::Modifiers {
+        ctrl: true,
+        alt: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    // X11 reports AltGr as Ctrl+Alt. The layout produced text, so Ctrl+Alt+B
+    // (the sidebar shortcut) must not fire and the control byte must not leak.
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::Key {
+                key: Key::B,
+                physical_key: Some(Key::B),
+                pressed: true,
+                repeat: false,
+                modifiers: altgr,
+            },
+            Event::Text("€".into()),
+            Event::Key {
+                key: Key::Enter,
+                physical_key: Some(Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        altgr,
+    );
+    assert!(app.preferences.sidebar_visible);
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("GOT:€")
+    });
+    // The identical chord without generated text is a deliberate shortcut.
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Key {
+            key: Key::B,
+            physical_key: Some(Key::B),
+            pressed: true,
+            repeat: false,
+            modifiers: altgr,
+        }],
+        altgr,
+    );
+    assert!(!app.preferences.sidebar_visible);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn wheel(unit: egui::MouseWheelUnit, dy: f32, modifiers: Modifiers) -> Vec<Event> {
+    vec![Event::MouseWheel {
+        unit,
+        delta: egui::vec2(0.0, dy),
+        modifiers,
+    }]
+}
+/// Hover the focused pane so the wheel events belong to the terminal.
+fn hover_terminal(app: &mut App, ctx: &egui::Context) {
+    let pane = ui_rect(app.geometry().panes[0].1);
+    frame(
+        app,
+        ctx,
+        vec![Event::PointerMoved(pane.center())],
+        Modifiers::NONE,
+    );
+}
+
+#[test]
+fn apps_with_mouse_tracking_receive_sgr_wheel_reports_instead_of_arrows() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"stty -echo; printf '\\033[?1000h\\033[?1006h\\033[?1049h'; cat -v\r")
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions[&terminal].mode().is_ok_and(|mode| {
+            mode.contains(Mode::MOUSE_REPORT_CLICK)
+                && mode.contains(Mode::SGR_MOUSE)
+                && mode.contains(Mode::ALT_SCREEN)
+        })
+    });
+    hover_terminal(&mut app, &ctx);
+    // One Linux wheel notch (Line unit) is exactly one report, no dribble.
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, -1.0, Modifiers::NONE),
+        Modifiers::NONE,
+    );
+    // Wheel up with Ctrl: button 64 plus the Ctrl bit 16.
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, 1.0, Modifiers::CTRL),
+        Modifiers::CTRL,
+    );
+    // Shift+wheel bypasses reporting (xterm/alacritty convention): the local
+    // alt-screen arrow fallback runs and no new report is emitted.
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, -1.0, Modifiers::SHIFT),
+        Modifiers::SHIFT,
+    );
+    // The tty line discipline buffers input until a newline: flush cat -v.
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"\r")
+        .unwrap();
+    until(&mut app, |app| {
+        let seen = text(&app.sessions[&terminal]);
+        seen.contains("^[[<65;") && seen.contains("^[[<80;") && seen.contains("^[OB")
+    });
+    let seen = text(&app.sessions[&terminal]);
+    assert_eq!(
+        seen.matches("^[[<65;").count(),
+        1,
+        "one notch must map to one report"
+    );
+    assert_eq!(
+        seen.matches("^[[<").count(),
+        2,
+        "only the two reported notches"
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn apps_without_sgr_mouse_mode_receive_legacy_x10_wheel_reports() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"stty -echo; printf '\\033[?1000h\\033[?1049h'; cat -v\r")
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions[&terminal].mode().is_ok_and(|mode| {
+            mode.contains(Mode::MOUSE_REPORT_CLICK) && mode.contains(Mode::ALT_SCREEN)
+        })
+    });
+    hover_terminal(&mut app, &ctx);
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, 1.0, Modifiers::NONE),
+        Modifiers::NONE,
+    );
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"\r")
+        .unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("^[[M")
+    });
+    assert!(
+        !text(&app.sessions[&terminal]).contains("^[[<"),
+        "SGR must not be sent while the app did not request mode 1006"
+    );
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn alt_screen_apps_without_mouse_tracking_keep_receiving_arrow_scroll() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"stty -echo; printf '\\033[?1049h'; cat -v\r")
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions[&terminal]
+            .mode()
+            .is_ok_and(|mode| mode.contains(Mode::ALT_SCREEN))
+    });
+    hover_terminal(&mut app, &ctx);
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, -2.0, Modifiers::NONE),
+        Modifiers::NONE,
+    );
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"\r")
+        .unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).matches("^[OB").count() >= 2
+    });
+    assert!(!text(&app.sessions[&terminal]).contains("^[[M"));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn wheel_notches_scroll_normal_screen_history_immediately() {
+    let (mut app, ctx, dir) = fixture();
+    let terminal = app.active_terminal().unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"i=0; while [ $i -lt 80 ]; do i=$((i+1)); printf 'L%s\\n' $i; done\r")
+        .unwrap();
+    until(&mut app, |app| {
+        app.sessions[&terminal].scroll_state().unwrap().history > 0
+            && text(&app.sessions[&terminal]).contains("L80")
+    });
+    hover_terminal(&mut app, &ctx);
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, 3.0, Modifiers::NONE),
+        Modifiers::NONE,
+    );
+    // Line-unit events must scroll the same frame they arrive, not dribble.
+    let offset = app.sessions[&terminal].scroll_state().unwrap().offset;
+    assert!(
+        offset >= 2,
+        "one notch produced {offset} lines of history scroll"
+    );
+    frame(
+        &mut app,
+        &ctx,
+        wheel(egui::MouseWheelUnit::Line, -3.0, Modifiers::NONE),
+        Modifiers::NONE,
+    );
+    assert_eq!(app.sessions[&terminal].scroll_state().unwrap().offset, 0);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shifted_punctuation_falls_back_to_the_physical_key_of_the_bound_position() {
+    let (mut app, ctx, dir) = fixture();
+    let mut bindings = app.preferences.keybindings.clone();
+    bindings.retain(|binding| binding.action != Action::OpenSettings);
+    bindings.push(kiterm_keybindings::Binding {
+        shortcut: "Ctrl+Shift+,".into(),
+        action: Action::OpenSettings,
+    });
+    app.dispatcher = Dispatcher::new(&bindings).unwrap();
+    let modifiers = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::NONE
+    };
+    // Layouts like es transform the shifted comma key into ';' (logical),
+    // while physical_key still names the position the binding was written for.
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Key {
+            key: Key::Semicolon,
+            physical_key: Some(Key::Comma),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+        modifiers,
+    );
+    assert!(
+        app.settings.is_some(),
+        "logical/physical mismatch killed the shortcut"
+    );
+    // The fallback only fires for bound chords: ordinary text keys keep
+    // going to the terminal with their logical identity.
+    key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    let terminal = app.active_terminal().unwrap();
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Key {
+            key: Key::Semicolon,
+            physical_key: Some(Key::Comma),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        Modifiers::NONE,
+    );
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text(";".into())],
+        Modifiers::NONE,
+    );
+    assert!(app.settings.is_none());
+    assert_eq!(app.active_terminal(), Some(terminal));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn physical_letter_positions_never_override_logical_shell_controls() {
+    let (mut app, ctx, dir) = fixture();
+    // Exercise the same hazardous table on every platform.
+    app.dispatcher = Dispatcher::new(&kiterm_keybindings::macos_defaults()).unwrap();
+    assert_eq!(
+        app.dispatch_event(Key::D, Some(Key::D), Modifiers::CTRL),
+        Some(Action::ClosePane)
+    );
+    assert_eq!(
+        app.dispatch_event(Key::E, Some(Key::D), Modifiers::CTRL),
+        None
+    );
+    assert_eq!(app.dispatch_event(Key::E, Some(Key::Q), cmd()), None);
+    assert_eq!(
+        app.dispatch_event(Key::Semicolon, Some(Key::Comma), cmd()),
+        None
+    );
+    // The logical binding still takes precedence over the punctuation repair.
+    assert_eq!(
+        app.dispatch_event(Key::Q, Some(Key::Comma), cmd()),
+        Some(Action::Quit)
+    );
+    app.action(Action::SplitRight, &ctx);
+    let focused = app.active_pane();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"stty -echo; printf 'LAYOUT_%s\\n' READY; cat -v\r")
+        .unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("LAYOUT_READY")
+    });
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::Key {
+                key: Key::E,
+                physical_key: Some(Key::D),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            },
+            Event::Key {
+                key: Key::Enter,
+                physical_key: Some(Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+    );
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("^E")
+    });
+    assert_eq!(app.sessions.len(), 2);
+    assert_eq!(app.active_pane(), focused);
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    assert!(!app.quit);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }

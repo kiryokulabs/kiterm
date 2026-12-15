@@ -67,6 +67,23 @@ in place; the workspace manager still owns no GPU resources.
 | Option+Cmd+E | Edit workspace description |
 | Ctrl+1–8 / Ctrl+9 | Select tab by position / last tab |
 
+The same actions use the Linux default table, where ⌘ does not exist and bare
+Ctrl stays with the shell (tables: README “Default shortcuts on Linux”):
+
+| Keys (Linux) | Action |
+|---|---|
+| Ctrl+Alt+X | Close focused pane (last leaf stays open); Ctrl+D keeps sending shell EOF |
+| Ctrl+Shift+D / Ctrl+Shift+Alt+D | Split focused pane right / down |
+| Ctrl+Alt+Left/Right/Up/Down | Spatial pane focus |
+| Ctrl+Shift+Alt+Left/Right/Up/Down | Move bordering divider left/right/up/down, 20 logical points |
+| Ctrl+Shift+Alt+H | Flash focused pane |
+| Ctrl+Shift+Alt+Enter | Toggle focused-pane zoom |
+| Ctrl+Shift+Alt+= | Reset all binary split ratios to 50/50 |
+| Ctrl+Shift+, / Ctrl+Shift+Alt+, | Settings / reload configuration |
+| Ctrl+Shift+Alt+N / Ctrl+Shift+Alt+Q | New native window / close window |
+| Ctrl+Alt+F / Ctrl+Shift+Q | Toggle fullscreen / quit application |
+| Ctrl+Alt+E | Edit workspace description |
+
 Existing workspace/tab/font/clipboard/scrollback bindings remain intact. Cmd+W
 **still closes the current tab, including its panes**, as required by the existing
 hierarchy and requested regression tests. Individual panes close with their
