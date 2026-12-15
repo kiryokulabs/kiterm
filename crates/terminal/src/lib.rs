@@ -544,6 +544,15 @@ impl Session {
         }
         Ok(None)
     }
+    /// Check selection anchors without traversing or allocating selected text.
+    pub fn has_selection(&self) -> Result<bool> {
+        Ok(self
+            .lock()?
+            .term
+            .selection
+            .as_ref()
+            .is_some_and(|selection| !selection.is_empty()))
+    }
     pub fn selected_text(&self) -> Result<Option<String>> {
         Ok(self.lock()?.term.selection_to_string())
     }
@@ -911,6 +920,31 @@ mod interaction_tests {
         assert_eq!(s.snapshot().unwrap().scroll.offset, 0);
         s.clear_scrollback().unwrap();
         assert_eq!(s.snapshot().unwrap().scroll.history, 0);
+    }
+
+    #[test]
+    fn selection_presence_checks_do_not_change_text_or_cached_snapshot() {
+        let mut s = session("first café second", 40);
+        assert!(!s.has_selection().unwrap());
+        s.selection_start(0, 0).unwrap();
+        assert!(!s.has_selection().unwrap(), "An unmoved selection is empty");
+        s.selection_update(0, 4).unwrap();
+        assert!(s.has_selection().unwrap());
+        let snapshot = s.snapshot().unwrap();
+        for _ in 0..1000 {
+            assert!(s.has_selection().unwrap());
+        }
+        assert!(Arc::ptr_eq(&snapshot, &s.snapshot().unwrap()));
+        assert_eq!(s.selected_text().unwrap().as_deref(), Some("first"));
+        s.clear_selection().unwrap();
+        assert!(!s.has_selection().unwrap());
+        s.select_word(0, 7).unwrap();
+        assert!(s.has_selection().unwrap());
+        assert_eq!(s.selected_text().unwrap().as_deref(), Some("café"));
+        s.select_line(0, 0).unwrap();
+        assert!(s.has_selection().unwrap());
+        s.clear_selection().unwrap();
+        assert!(!s.has_selection().unwrap());
     }
 
     #[test]
