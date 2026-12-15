@@ -1451,8 +1451,7 @@ impl App {
                         );
                         let rows = (area.height() / cell.y).floor().max(1.0) as usize;
                         let pointer = ui.input(|i| i.pointer.interact_pos()).map(point);
-                        let fallback =
-                            session.snapshot().ok().and_then(|snapshot| snapshot.cursor);
+                        let fallback = session.snapshot().ok().and_then(|snapshot| snapshot.cursor);
                         let (row, column) = pointer.or(fallback).unwrap_or((0, 0));
                         let (report_row, report_column) = (row + 1, column + 1);
                         let remainder = self.scroll_remainder.entry(terminal_id).or_default();
@@ -1795,13 +1794,14 @@ impl App {
         physical: Option<egui::Key>,
         m: egui::Modifiers,
     ) -> Option<Action> {
-        // Logical first: layouts often produce a different shifted symbol for the
-        // very key a shortcut names (es: Shift+',' is ';'), and egui then reports
-        // that symbol instead. Retrying the layout-independent physical position
-        // keeps bindings true to the key the user pressed.
+        // Only repair the known shifted-comma punctuation case (es: ',' -> ';').
+        // Other physical positions must not override logical shell keys on layouts
+        // like Dvorak, where logical Ctrl+E can occupy physical Ctrl+D (ClosePane).
         self.dispatcher.dispatch(key, m).or_else(|| {
             physical
-                .filter(|other| *other != key)
+                .filter(|other| {
+                    m.shift && key == egui::Key::Semicolon && *other == egui::Key::Comma
+                })
                 .and_then(|other| self.dispatcher.dispatch(other, m))
         })
     }
@@ -2199,14 +2199,13 @@ impl App {
                     egui::Id::new(("terminal", id)),
                     egui::Sense::click_and_drag(),
                 );
-                let has_selection = self
-                    .manager
-                    .active()
-                    .and_then(|w| w.panes.iter().find(|p| p.id == id))
-                    .and_then(|p| self.sessions.get(&p.active_tab))
-                    .and_then(|session| session.selected_text().ok().flatten())
-                    .is_some_and(|text| !text.is_empty());
                 response.context_menu(|ui| {
+                    let has_selection = self
+                        .manager
+                        .active()
+                        .and_then(|w| w.panes.iter().find(|p| p.id == id))
+                        .and_then(|p| self.sessions.get(&p.active_tab))
+                        .is_some_and(|session| session.has_selection().unwrap_or(false));
                     if ui
                         .add_enabled(has_selection, egui::Button::new("Copy"))
                         .clicked()

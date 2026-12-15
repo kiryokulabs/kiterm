@@ -198,7 +198,13 @@ mod tests {
     fn wheel_reports_follow_sgr_and_legacy_x10_encodings() {
         let sgr = wheel_report(Mode::SGR_MOUSE, 3, 5, false, Modifiers::NONE);
         assert_eq!(String::from_utf8(sgr).unwrap(), "\x1b[<65;3;5M");
-        let ctrl_up = wheel_report(Mode::SGR_MOUSE | Mode::MOUSE_REPORT_CLICK, 1, 1, true, Modifiers::CTRL);
+        let ctrl_up = wheel_report(
+            Mode::SGR_MOUSE | Mode::MOUSE_REPORT_CLICK,
+            1,
+            1,
+            true,
+            Modifiers::CTRL,
+        );
         assert_eq!(String::from_utf8(ctrl_up).unwrap(), "\x1b[<80;1;1M");
         let legacy = wheel_report(Mode::MOUSE_REPORT_CLICK, 3, 5, true, Modifiers::NONE);
         assert_eq!(legacy, vec![0x1b, b'[', b'M', 64 + 32, 3 + 32, 5 + 32]);

@@ -4020,14 +4020,26 @@ fn apps_with_mouse_tracking_receive_sgr_wheel_reports_instead_of_arrows() {
         Modifiers::SHIFT,
     );
     // The tty line discipline buffers input until a newline: flush cat -v.
-    app.sessions.get_mut(&terminal).unwrap().write(b"\r").unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"\r")
+        .unwrap();
     until(&mut app, |app| {
         let seen = text(&app.sessions[&terminal]);
         seen.contains("^[[<65;") && seen.contains("^[[<80;") && seen.contains("^[OB")
     });
     let seen = text(&app.sessions[&terminal]);
-    assert_eq!(seen.matches("^[[<65;").count(), 1, "one notch must map to one report");
-    assert_eq!(seen.matches("^[[<").count(), 2, "only the two reported notches");
+    assert_eq!(
+        seen.matches("^[[<65;").count(),
+        1,
+        "one notch must map to one report"
+    );
+    assert_eq!(
+        seen.matches("^[[<").count(),
+        2,
+        "only the two reported notches"
+    );
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -4053,8 +4065,14 @@ fn apps_without_sgr_mouse_mode_receive_legacy_x10_wheel_reports() {
         wheel(egui::MouseWheelUnit::Line, 1.0, Modifiers::NONE),
         Modifiers::NONE,
     );
-    app.sessions.get_mut(&terminal).unwrap().write(b"\r").unwrap();
-    until(&mut app, |app| text(&app.sessions[&terminal]).contains("^[[M"));
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"\r")
+        .unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("^[[M")
+    });
     assert!(
         !text(&app.sessions[&terminal]).contains("^[[<"),
         "SGR must not be sent while the app did not request mode 1006"
@@ -4084,7 +4102,11 @@ fn alt_screen_apps_without_mouse_tracking_keep_receiving_arrow_scroll() {
         wheel(egui::MouseWheelUnit::Line, -2.0, Modifiers::NONE),
         Modifiers::NONE,
     );
-    app.sessions.get_mut(&terminal).unwrap().write(b"\r").unwrap();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"\r")
+        .unwrap();
     until(&mut app, |app| {
         text(&app.sessions[&terminal]).matches("^[OB").count() >= 2
     });
@@ -4115,7 +4137,10 @@ fn wheel_notches_scroll_normal_screen_history_immediately() {
     );
     // Line-unit events must scroll the same frame they arrive, not dribble.
     let offset = app.sessions[&terminal].scroll_state().unwrap().offset;
-    assert!(offset >= 2, "one notch produced {offset} lines of history scroll");
+    assert!(
+        offset >= 2,
+        "one notch produced {offset} lines of history scroll"
+    );
     frame(
         &mut app,
         &ctx,
@@ -4130,7 +4155,18 @@ fn wheel_notches_scroll_normal_screen_history_immediately() {
 #[test]
 fn shifted_punctuation_falls_back_to_the_physical_key_of_the_bound_position() {
     let (mut app, ctx, dir) = fixture();
-    let (_, modifiers) = shortcut(&app, Action::OpenSettings);
+    let mut bindings = app.preferences.keybindings.clone();
+    bindings.retain(|binding| binding.action != Action::OpenSettings);
+    bindings.push(kiterm_keybindings::Binding {
+        shortcut: "Ctrl+Shift+,".into(),
+        action: Action::OpenSettings,
+    });
+    app.dispatcher = Dispatcher::new(&bindings).unwrap();
+    let modifiers = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::NONE
+    };
     // Layouts like es transform the shifted comma key into ';' (logical),
     // while physical_key still names the position the binding was written for.
     frame(
@@ -4173,6 +4209,73 @@ fn shifted_punctuation_falls_back_to_the_physical_key_of_the_bound_position() {
     );
     assert!(app.settings.is_none());
     assert_eq!(app.active_terminal(), Some(terminal));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn physical_letter_positions_never_override_logical_shell_controls() {
+    let (mut app, ctx, dir) = fixture();
+    // Exercise the same hazardous table on every platform.
+    app.dispatcher = Dispatcher::new(&kiterm_keybindings::macos_defaults()).unwrap();
+    assert_eq!(
+        app.dispatch_event(Key::D, Some(Key::D), Modifiers::CTRL),
+        Some(Action::ClosePane)
+    );
+    assert_eq!(
+        app.dispatch_event(Key::E, Some(Key::D), Modifiers::CTRL),
+        None
+    );
+    assert_eq!(app.dispatch_event(Key::E, Some(Key::Q), cmd()), None);
+    assert_eq!(
+        app.dispatch_event(Key::Semicolon, Some(Key::Comma), cmd()),
+        None
+    );
+    // The logical binding still takes precedence over the punctuation repair.
+    assert_eq!(
+        app.dispatch_event(Key::Q, Some(Key::Comma), cmd()),
+        Some(Action::Quit)
+    );
+    app.action(Action::SplitRight, &ctx);
+    let focused = app.active_pane();
+    let terminal = app.active_terminal().unwrap();
+    let pid = app.sessions[&terminal].process_id();
+    app.sessions
+        .get_mut(&terminal)
+        .unwrap()
+        .write(b"stty -echo; printf 'LAYOUT_%s\\n' READY; cat -v\r")
+        .unwrap();
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("LAYOUT_READY")
+    });
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::Key {
+                key: Key::E,
+                physical_key: Some(Key::D),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            },
+            Event::Key {
+                key: Key::Enter,
+                physical_key: Some(Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+    );
+    until(&mut app, |app| {
+        text(&app.sessions[&terminal]).contains("^E")
+    });
+    assert_eq!(app.sessions.len(), 2);
+    assert_eq!(app.active_pane(), focused);
+    assert_eq!(app.sessions[&terminal].process_id(), pid);
+    assert!(!app.quit);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
