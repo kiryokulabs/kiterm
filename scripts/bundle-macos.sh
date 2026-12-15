@@ -2,7 +2,7 @@
 set -eu
 [ "$(uname -s)" = Darwin ] || { echo "macOS is required" >&2; exit 1; }
 cd "$(dirname "$0")/.."
-cargo build --release -p kiterm-app
+cargo build --release --locked -p kiterm-app
 package_id=$(cargo pkgid -p kiterm-app)
 version=${package_id##*@}
 bundle=target/Kiterm.app
@@ -10,6 +10,8 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 rm -f "$bundle/Contents/MacOS/kiterm"
 cp target/release/kiterm-app "$bundle/Contents/MacOS/kiterm"
 cp assets/icon/kiterm.icns "$bundle/Contents/Resources/Kiterm.icns"
+mkdir -p "$bundle/Contents/Resources/licenses"
+cp assets/fonts/LICENSE-*.txt "$bundle/Contents/Resources/licenses/"
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
