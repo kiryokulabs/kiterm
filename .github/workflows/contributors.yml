@@ -1,0 +1,64 @@
+name: Release notes and contributors
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-notes-${{ github.event.release.id }}
+  cancel-in-progress: false
+
+jobs:
+  notes:
+    name: Changelog and contributors
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Append changelog and contributors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GH_REPO/releases/$RELEASE_ID"
+          gh api "$endpoint" > release.json
+          jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false' release.json
+          jq -r '.body // ""' release.json > release-notes.md
+          marker='<!-- kiterm-generated-release-notes -->'
+          if grep -Fq "$marker" release-notes.md; then
+            echo "Changelog already present; keeping existing release notes."
+            exit 0
+          fi
+          previous=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+          range=HEAD
+          if [ -n "$previous" ]; then
+            range="$previous..HEAD"
+          fi
+          {
+            printf '\n\n%s\n\n' "$marker"
+            printf "## What's changed\n\n"
+            git log --pretty=format:'- %s (%h) — %an' "$range"
+            printf '\n\n## Contributors\n\n'
+            git log --format='%an' "$range" | sort -u | sed 's/^/- /'
+            if [ -n "$previous" ]; then
+              printf '\n**Full changelog:** https://github.com/%s/compare/%s...%s\n' "$GH_REPO" "$previous" "$TAG"
+            else
+              printf '\n**Full history:** https://github.com/%s/commits/%s\n' "$GH_REPO" "$TAG"
+            fi
+          } >> release-notes.md
+          jq -Rs '{body: .}' release-notes.md > release-notes.json
+          gh api --method PATCH "$endpoint" --input release-notes.json > /dev/null
+          echo "Changelog and contributors added to $TAG."
