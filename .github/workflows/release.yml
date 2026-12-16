@@ -3,14 +3,20 @@ name: Package and release
 on:
   release:
     types: [published]
-  # Manual runs build downloadable Actions artifacts, never publish a release.
+  # Empty manual input builds artifacts only; a release tag retries its asset upload.
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing published release to retry (empty = build only)
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name || github.ref }}
+  group: release-${{ github.event.release.tag_name || inputs.release_tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -33,24 +39,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name || github.ref }}
+          ref: ${{ github.event.release.tag_name || inputs.release_tag || github.ref }}
           persist-credentials: false
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
       - name: Prepare release build version
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || inputs.release_tag != ''
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
           IMMUTABLE: ${{ github.event.release.immutable }}
         run: |
           if [ "$IMMUTABLE" = true ]; then
             echo "Published immutable releases cannot accept new assets. Use draft-first packaging instead." >&2
             exit 1
           fi
-          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?([0-9A-Za-z.-]+)?$ ]]; then
-            echo "Expected a release tag such as v1.2.0 or v1.2.0-beta.1." >&2
+          if [[ ! "$TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?([0-9A-Za-z.-]+)?$ ]]; then
+            echo "Expected a release tag such as 1.2.0, v1.2.0 or 1.2.0-beta.1." >&2
             exit 1
           fi
           export VERSION="${TAG#v}"
@@ -113,8 +119,8 @@ jobs:
   upload:
     name: Attach packages to published release
     needs: package
-    # Manual runs only produce Actions artifacts, never edit a release.
-    if: github.event_name == 'release'
+    # Only release events or explicit retries attach assets to an existing release.
+    if: github.event_name == 'release' || inputs.release_tag != ''
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -129,8 +135,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event.release.tag_name }}
-          RELEASE_ID: ${{ github.event.release.id }}
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         shell: bash
         run: |
           set -euo pipefail
@@ -139,7 +144,7 @@ jobs:
           test -f "dist/kiterm-$version-linux-amd64.deb"
           test -f "dist/kiterm-$version-linux-x86_64.tar.gz"
           (cd dist && sha256sum --check *.sha256 && cat *.sha256 > SHA256SUMS)
-          gh api "repos/$GH_REPO/releases/$RELEASE_ID" > release.json
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > release.json
           jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .immutable != true' release.json
           # Never create a second release or overwrite previously uploaded assets.
           gh release upload "$TAG" dist/*
