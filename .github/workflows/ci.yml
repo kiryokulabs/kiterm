@@ -50,3 +50,5 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test packaging scripts
         run: sh scripts/test-packaging.sh
+      - name: Test installer
+        run: sh scripts/test-installer.sh
