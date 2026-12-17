@@ -63,7 +63,7 @@ Architecture: amd64
 Section: utils
 Priority: optional
 Maintainer: Kiryoku Labs <noreply@github.com>
-Homepage: https://github.com/kiryokulabs/ki-term
+Homepage: https://github.com/kiryokulabs/kiterm
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: $linked, libx11-6, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libegl1, libgl1
 Recommends: mesa-vulkan-drivers | vulkan-icd
