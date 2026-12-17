@@ -19,29 +19,81 @@ when you reopen it; it doesn't bring back running commands.
 
 ## Get Kiterm
 
-Check [GitHub Releases](https://github.com/kiryokulabs/ki-term/releases) for
-available downloads. The initial packages target **macOS Apple Silicon** and
-**Linux x86_64**. No installer for your machine yet? You can build from source.
+Check [GitHub Releases](https://github.com/kiryokulabs/kiterm/releases) for
+available downloads. You don't need Rust to use the packaged app.
 
-The macOS build isn't notarized. See the [installation notes](docs/RELEASING.md)
-for first-launch instructions, Linux packages and current release limitations.
+### macOS — Apple Silicon
+
+Download the `.dmg`, open it and drag **Kiterm.app** into **Applications**.
+
+The current build isn't notarized by Apple, so macOS may block the first launch.
+If you trust the download, try opening it, then go to **System Settings →
+Privacy & Security → Open Anyway**. Managed Macs may not allow this.
+[Apple's first-launch guide](https://support.apple.com/en-us/102445).
+
+You don't need a paid Apple Developer account to install or build Kiterm.
+Compiling locally is another option below, but it doesn't notarize the app.
+
+### Linux — x86_64
+
+On Debian/Ubuntu, download the `.deb` and install it with APT:
+
+```sh
+sudo apt install ./kiterm-VERSION-linux-amd64.deb
+```
+
+Replace `VERSION` with the version you downloaded. APT resolves the package's
+declared dependencies from your configured repositories.
+
+The `.tar.gz` is for manual installation: extract it and run `./kiterm`.
+It doesn't bundle system libraries or GPU drivers, so it isn't a universal
+Linux build. Current packages are x86_64/glibc, not ARM or Alpine/musl.
+
 
 ## Run from source
 
-With Rust and your platform's build tools installed, run this from the repo:
+Prefer to build it yourself? Install [Rust](https://rust-lang.org/tools/install/)
+and Git first. The minimum Rust version is listed in [Cargo.toml](Cargo.toml).
+
+On macOS, install Xcode Command Line Tools with `xcode-select --install`.
+On Debian/Ubuntu, install the build dependencies:
 
 ```sh
-cargo run --release --locked
+sudo apt update
+sudo apt install build-essential pkg-config libfontconfig1-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
+  libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libegl1-mesa-dev
 ```
 
-To build a macOS installer:
+Other Linux distributions need the equivalent development packages.
+
+Clone the repo:
 
 ```sh
-sh scripts/package-macos.sh
+git clone https://github.com/kiryokulabs/kiterm.git
+cd kiterm
 ```
 
-For Linux prerequisites and packaging, see [Packaging and releases](docs/RELEASING.md).
-The minimum Rust version is listed in [Cargo.toml](Cargo.toml).
+**macOS:** build a local app bundle, then open it:
+
+```sh
+sh scripts/bundle-macos.sh
+open target/Kiterm.app456
+```
+
+You can move that app into Applications. It uses a local ad-hoc signature, not
+Apple notarization, and doesn't require a Developer Program membership.
+
+**Linux:** build and install for your user:
+
+```sh
+sh scripts/install-linux.sh
+~/.local/bin/kiterm
+```
+
+The default install goes into `~/.local/bin` and adds a desktop entry. Source
+builds take longer and need the toolchain; once installed, you don't need to
+launch Kiterm through Cargo.
 
 ## Make it yours
 
@@ -56,7 +108,7 @@ Linux respects `XDG_CONFIG_HOME`.
 
 - [Panes and tabs](docs/PANE_TABS.md)
 - [Architecture](docs/ARCHITECTURE.md) — winit, wgpu and the Alacritty emulation core.
-- [Building and publishing releases](docs/RELEASING.md)
+- [Release workflow](.github/workflows/release.yml)
 
 Working on the code? These are the usual checks:
 
