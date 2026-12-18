@@ -117,3 +117,8 @@ cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
+
+## License
+
+Copyright © 2026 Kiryokulabs. Kiterm is available under the [MIT license](LICENSE).
+The Kiterm name and logo are covered separately by our [trademark policy](TRADEMARKS.md).

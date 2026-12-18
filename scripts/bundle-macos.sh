@@ -12,6 +12,7 @@ cp target/release/kiterm-app "$bundle/Contents/MacOS/kiterm"
 cp assets/icon/kiterm.icns "$bundle/Contents/Resources/Kiterm.icns"
 mkdir -p "$bundle/Contents/Resources/licenses"
 cp assets/fonts/LICENSE-*.txt "$bundle/Contents/Resources/licenses/"
+cp LICENSE TRADEMARKS.md "$bundle/Contents/Resources/licenses/"
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -10,6 +10,7 @@ cp scripts/package-*.sh scripts/bundle-macos.sh "$work/repo/scripts/"
 cp -R assets/icon "$work/repo/assets/"
 cp -R assets/fonts "$work/repo/assets/"
 cp config.example.toml "$work/repo/"
+cp LICENSE TRADEMARKS.md "$work/repo/"
 export TEST_ROOT="$work" TEST_OS=Linux TEST_ARCH=x86_64
 export PATH="$work/bin:$PATH"
 cat > "$work/bin/uname" <<'STUB'
@@ -76,6 +77,8 @@ sh scripts/package-linux.sh
 test -x "$work/captured/usr/bin/kiterm"
 test -f "$work/captured/usr/share/icons/hicolor/128x128/apps/kiterm.png"
 test -f "$work/captured/usr/share/doc/kiterm/LICENSE-Hack.txt"
+cmp LICENSE "$work/captured/usr/share/doc/kiterm/LICENSE"
+cmp TRADEMARKS.md "$work/captured/usr/share/doc/kiterm/TRADEMARKS.md"
 grep -qx 'Version: 2.3.4~beta.1' "$work/captured/DEBIAN/control"
 grep -qx 'Architecture: amd64' "$work/captured/DEBIAN/control"
 grep -q 'Depends: libc6 (>= 2.35)' "$work/captured/DEBIAN/control"
@@ -84,6 +87,8 @@ mkdir "$work/extracted"
 tar -xzf target/packages/kiterm-2.3.4-beta.1-linux-x86_64.tar.gz -C "$work/extracted"
 test -x "$work/extracted/kiterm-2.3.4-beta.1-linux-x86_64/kiterm"
 test -f "$work/extracted/kiterm-2.3.4-beta.1-linux-x86_64/licenses/LICENSE-Hack.txt"
+cmp LICENSE "$work/extracted/kiterm-2.3.4-beta.1-linux-x86_64/licenses/LICENSE"
+cmp TRADEMARKS.md "$work/extracted/kiterm-2.3.4-beta.1-linux-x86_64/licenses/TRADEMARKS.md"
 (cd target/packages && sha256sum -c ./*.sha256)
 # Validate the Mac payload/architecture and image-error propagation with mock tools.
 export TEST_OS=Darwin TEST_ARCH=arm64
@@ -125,6 +130,8 @@ if TEST_BINARY_ARCH=x86_64 sh scripts/package-macos.sh >/dev/null 2>&1; then
     echo "Mac packaging accepted Intel binary" >&2; exit 1
 fi
 sh scripts/package-macos.sh > "$work/mac-output.log" 2>&1
+cmp LICENSE target/Kiterm.app/Contents/Resources/licenses/LICENSE
+cmp TRADEMARKS.md target/Kiterm.app/Contents/Resources/licenses/TRADEMARKS.md
 cat "$work/mac-output.log"
 if grep -q LOCALIZED_NATIVE_PROGRESS "$work/mac-output.log"; then
     echo "Native localized output leaked into packaging messages" >&2; exit 1
