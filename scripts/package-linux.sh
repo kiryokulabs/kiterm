@@ -26,6 +26,7 @@ mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications" \
 install -m 755 target/release/kiterm-app "$root/usr/bin/kiterm"
 cp -R assets/icon/hicolor "$root/usr/share/icons/hicolor"
 cp assets/fonts/LICENSE-*.txt "$root/usr/share/doc/kiterm/"
+cp LICENSE TRADEMARKS.md "$root/usr/share/doc/kiterm/"
 cp config.example.toml "$root/usr/share/doc/kiterm/"
 cat > "$root/usr/share/applications/kiterm.desktop" <<'DESKTOP'
 [Desktop Entry]
@@ -78,6 +79,7 @@ name="kiterm-${version}-linux-x86_64"
 mkdir -p "$work/$name/licenses"
 cp "$root/usr/bin/kiterm" "$work/$name/kiterm"
 cp assets/fonts/LICENSE-*.txt "$work/$name/licenses/"
+cp LICENSE TRADEMARKS.md "$work/$name/licenses/"
 cp config.example.toml "$work/$name/"
 cat > "$work/$name/README.txt" <<'NOTICE'
 Kiterm for Linux x86_64 (glibc), not a static or universally portable build.
