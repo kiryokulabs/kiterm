@@ -15,6 +15,11 @@ esac
 
 os=$(uname -s)
 arch=$(uname -m)
+# Rosetta reports x86_64 even though the Mac can run the native arm64 release.
+if [ "$os/$arch" = Darwin/x86_64 ] &&
+    [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+    arch=arm64
+fi
 case "$os/$arch" in
     Darwin/arm64) tools='curl shasum hdiutil ditto codesign';;
     Linux/x86_64)
