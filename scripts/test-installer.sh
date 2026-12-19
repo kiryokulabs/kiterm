@@ -13,6 +13,12 @@ cat > "$work/bin/uname" <<'STUB'
 #!/bin/sh
 case "$1" in -s) echo "$TEST_OS";; -m) echo "$TEST_ARCH";; esac
 STUB
+cat > "$work/bin/sysctl" <<'STUB'
+#!/bin/sh
+[ "$*" = '-in sysctl.proc_translated' ] || exit 1
+[ "${TEST_SYSCTL_FAIL:-0}" = 0 ] || exit 1
+echo "${TEST_TRANSLATED:-0}"
+STUB
 cat > "$work/bin/curl" <<'STUB'
 #!/bin/sh
 set -eu
@@ -101,6 +107,7 @@ sh "$installer" --help >/dev/null
 test ! -f "$work/downloads"
 must_fail sh "$installer" unexpected
 must_fail env TEST_ARCH=x86_64 sh "$installer"
+must_fail env TEST_ARCH=x86_64 TEST_SYSCTL_FAIL=1 sh "$installer"
 test ! -f "$work/downloads"
 must_fail env TEST_TAG=invalid sh "$installer"
 must_fail env TEST_DOWNLOAD_FAIL=1 sh "$installer"
@@ -115,6 +122,10 @@ test ! -d "$HOME/Applications"
 sh "$installer"
 grep -q '/download/1.1.2/Kiterm-1.1.2-macos-arm64.dmg$' "$work/downloads"
 app="$HOME/Applications/Kiterm.app/Contents/MacOS/kiterm"
+grep -qx 'new app' "$app"
+# An Apple Silicon Mac running the installer under Rosetta still needs arm64.
+TEST_ARCH=x86_64 TEST_TRANSLATED=1 sh "$installer" > "$work/rosetta-output"
+grep -q 'Downloading Kiterm 1.1.2 for Darwin/arm64' "$work/rosetta-output"
 grep -qx 'new app' "$app"
 printf 'previous app\n' > "$app"
 must_fail env TEST_MOVE_FAIL=1 sh "$installer"
